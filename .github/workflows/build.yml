@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -95,3 +96,30 @@ jobs:
           name: build-logs
           path: build-*.log
           retention-days: 7
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build   # only release if tests and builds passed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: CarMirror-unsigned-ipa
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ipa="CarMirror-${TAG}-unsigned.ipa"
+          mv CarMirror-unsigned.ipa "$ipa"
+          notes="docs/releases/${TAG}.md"
+          args=(--title "CarMirror ${TAG}" --verify-tag)
+          if [ -f "$notes" ]; then args+=(--notes-file "$notes"); else args+=(--generate-notes); fi
+          case "$TAG" in v0.*|*-*) args+=(--prerelease);; esac
+          gh release create "$TAG" "$ipa" "${args[@]}"
