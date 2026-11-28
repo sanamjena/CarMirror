@@ -1,98 +1,172 @@
+#
+#  project.yml
+#  CarMirror
+#
+#  Developer: Sanam Jena
+#  Date: 28 November 2026
+#
+#  Purpose:
+#  XcodeGen spec for the whole project. `xcodegen generate` turns this file into
+#  CarMirror.xcodeproj, so the Xcode project itself doesn't need to be kept in git.
+#  It defines four targets (the app, the ReplayKit broadcast extension, unit tests and
+#  UI tests), their Info.plist keys and entitlements, and the shared "CarMirror" scheme
+#  that CI builds and tests.
+#
+
+# Project name; also the name of the generated CarMirror.xcodeproj.
 name: CarMirror
+# Project-wide XcodeGen options.
 options:
+  # Prefix used for bundle IDs that aren't set explicitly. Replace "com.example" with your own.
   bundleIdPrefix: com.example
+  # Minimum OS version for all targets.
   deploymentTarget:
+    # iOS 16 or later.
     iOS: "16.0"
+# Build settings applied to every target.
 settings:
+  # Settings shared by all configurations (Debug and Release).
   base:
+    # Swift 5 language mode.
     SWIFT_VERSION: "5.0"
+    # Apple team ID for code signing; left empty here (CI also passes it empty).
     DEVELOPMENT_TEAM: ""   # set your Apple team ID
+# The targets (products) in the project.
 targets:
+  # The main iPhone app: phone UI, CarPlay scene, IPTV player and driving lock.
   CarMirror:
+    # A normal iOS application.
     type: application
     platform: iOS
+    # Code from App/ plus Shared/ (code also used by the broadcast extension).
     sources: [App, Shared]
+    # App-specific build settings.
     settings:
       base:
+        # The app's bundle identifier.
         PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror
+    # Info.plist, generated at this path from the properties below.
     info:
       path: App/Info.plist
       properties:
+        # Name shown under the app icon.
         CFBundleDisplayName: CarMirror
+        # Empty launch screen (system default) instead of a storyboard.
         UILaunchScreen: {}
+        # Text iOS shows when asking for location; the app needs GPS speed to blank the car screen while moving.
         NSLocationWhenInUseUsageDescription: CarMirror uses your speed to pause the car screen while driving.
+        # Same explanation for the "Always" location prompt.
         NSLocationAlwaysAndWhenInUseUsageDescription: CarMirror uses your speed to pause the car screen while driving.
+        # Keep running in the background: "location" so speed updates keep arriving, and
+        # "audio" so IPTV sound keeps playing while the phone is locked or video is blanked.
         UIBackgroundModes: [location, audio]
+        # App Transport Security settings.
         NSAppTransportSecurity:
+          # Allow plain http:// connections, since many IPTV providers have no HTTPS.
           NSAllowsArbitraryLoads: true   # many Xtream servers are plain http
+        # Scene setup: the app has one scene for the phone and one for the CarPlay display.
         UIApplicationSceneManifest:
+          # Needed so the phone scene and the CarPlay scene can exist at the same time.
           UIApplicationSupportsMultipleScenes: true
+          # Which scene class and delegate to use for each scene role.
           UISceneConfigurations:
+            # Role for the normal iPhone window: handled by PhoneSceneDelegate.
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Phone
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).PhoneSceneDelegate
+            # Role for the CarPlay display: a CPTemplateApplicationScene handled by
+            # CarPlaySceneDelegate, which draws the mirror or IPTV video on the car screen.
             CPTemplateApplicationSceneSessionRoleApplication:
               - UISceneClassName: CPTemplateApplicationScene
                 UISceneConfigurationName: CarPlay
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
+    # The app's entitlements file, generated at this path.
     entitlements:
       path: App/CarMirror.entitlements
       properties:
+        # CarPlay navigation ("maps") entitlement. Navigation is the only CarPlay app type
+        # allowed to draw its own content on the car screen. Apple must grant it to your team.
         com.apple.developer.carplay-maps: true
+        # App Group shared with the broadcast extension; mirrored frames are passed through it.
         com.apple.security.application-groups: [group.com.example.carmirror]
+    # Build the broadcast extension along with the app and embed it.
     dependencies:
       - target: CarMirrorBroadcast
+  # ReplayKit broadcast upload extension: captures the iPhone screen and writes JPEG frames
+  # into the shared App Group for the app to show on the car screen.
   CarMirrorBroadcast:
     type: app-extension
     platform: iOS
+    # Extension code plus the Shared/ code (FrameChannel, MirrorConfig).
     sources: [BroadcastExtension, Shared]
     settings:
       base:
+        # Must start with the app's bundle ID because it is embedded in the app.
         PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror.broadcast
+    # The extension's Info.plist.
     info:
       path: BroadcastExtension/Info.plist
       properties:
+        # Name shown in the iOS screen-broadcast picker.
         CFBundleDisplayName: CarMirror
+        # Tells iOS what kind of extension this is.
         NSExtension:
+          # A broadcast upload extension (receives the screen recording from ReplayKit).
           NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          # Class that receives the frames: SampleHandler.
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          # Frames are delivered as sample buffers (raw video frames).
           RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    # The extension's entitlements: the same App Group as the app, so both can share frames.
     entitlements:
       path: BroadcastExtension/CarMirrorBroadcast.entitlements
       properties:
         com.apple.security.application-groups: [group.com.example.carmirror]
+  # Unit tests (Tests/Unit), run inside the app so @testable import CarMirror works.
   CarMirrorTests:
     type: bundle.unit-test
     platform: iOS
     sources: [Tests/Unit]
+    # The tests need the app built first.
     dependencies:
       - target: CarMirror
     settings:
       base:
+        # Let Xcode create the test bundle's Info.plist automatically.
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror.tests
+  # UI tests (Tests/UI) that launch and tap through the real app on a simulator.
   CarMirrorUITests:
     type: bundle.ui-testing
     platform: iOS
     sources: [Tests/UI]
+    # The app being tested.
     dependencies:
       - target: CarMirror
     settings:
       base:
+        # Let Xcode create the test bundle's Info.plist automatically.
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror.uitests
+# Shared schemes (used by xcodebuild -scheme CarMirror in CI).
 schemes:
+  # The single CarMirror scheme.
   CarMirror:
+    # Build the app (and, through its dependency, the extension) for every action.
     build:
       targets:
         CarMirror: all
+    # Running from Xcode uses Debug, which enables the -resetState / -mockXtream test switches.
     run:
       config: Debug
+    # Testing uses Debug too (the fake Xtream server only exists in Debug builds),
+    # collects code coverage, and runs both test bundles.
     test:
       config: Debug
       gatherCoverageData: true
       targets:
         - CarMirrorTests
         - CarMirrorUITests
+    # Archiving (for installing on a device) uses the optimised Release build.
     archive:
       config: Release

@@ -1,33 +1,69 @@
+#
+#  build.yml
+#  CarMirror
+#
+#  Developer: Sanam Jena
+#  Date: 28 November 2026
+#
+#  Purpose:
+#  GitHub Actions workflow that checks every change in the cloud on a macOS runner:
+#  it generates the Xcode project with XcodeGen, runs the unit and UI tests on an iPhone
+#  simulator (against the built-in fake Xtream server), builds an unsigned Release app for
+#  real iPhones, packages it as an .ipa and uploads the .ipa, test results and build logs
+#  as downloadable artifacts.
+#
+
+# Name shown in the Actions tab and in the README badge.
 name: Build
 
+# When the workflow runs.
 on:
+  # On every push to main.
   push:
     branches: [main]
+  # On every pull request.
   pull_request:
+  # And by hand from the Actions tab ("Run workflow").
   workflow_dispatch:
 
+# Only one run per branch/PR at a time: a new push cancels the older, still-running build
+# so runner time isn't spent on outdated commits.
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # The single job: test, then build and package.
   build:
     name: Test and build iOS app
+    # iOS apps can only be built on macOS with Xcode. macos-15 provides a recent Xcode
+    # and iOS simulators.
     runs-on: macos-15
+    # Stop a stuck run (e.g. a hung simulator) after 45 minutes.
     timeout-minutes: 45
     steps:
+      # Fetch the repository's code.
       - uses: actions/checkout@v7
 
+      # Print the Xcode version in the log, which helps when a build breaks after a runner update.
       - name: Show Xcode version
         run: xcodebuild -version
 
+      # Install XcodeGen with Homebrew; it creates the .xcodeproj from project.yml.
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      # Create CarMirror.xcodeproj from project.yml.
       - name: Generate Xcode project
         run: xcodegen generate
 
+      # Find an available iPhone simulator on the newest installed iOS runtime, so the test
+      # step doesn't depend on a hard-coded device name that may not exist on the runner.
+      # `xcrun simctl list devices available -j` lists the simulators as JSON; the inline
+      # Python picks the iPhone with the highest iOS version, prints its UDID (and its name
+      # and version to the log), and the UDID is saved as the step output `udid`.
       - name: Pick an iPhone simulator
+        # Lets later steps read the result as steps.sim.outputs.udid.
         id: sim
         run: |
           udid=$(xcrun simctl list devices available -j | python3 -c '
@@ -45,6 +81,12 @@ jobs:
           ')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
+      # Build and run both test bundles (unit + UI) on the chosen simulator, through the
+      # annotate script, which saves the log to build-test.log and shows errors and failed
+      # tests as annotations on the run page. The result bundle (TestResults.xcresult) is kept
+      # for the upload step. CI has no Apple signing certificate, so the build uses ad-hoc
+      # signing (CODE_SIGN_IDENTITY=-) with manual style and no team: the simulator accepts
+      # ad-hoc signed apps, and test bundles still need some signature to run.
       - name: Run unit and UI tests
         run: |
           .github/scripts/xcodebuild-annotate.sh build-test.log test \
@@ -55,6 +97,10 @@ jobs:
             -resultBundlePath build/TestResults.xcresult \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 
+      # Build the Release app for real iPhones (generic iOS device, not a simulator).
+      # CODE_SIGNING_ALLOWED=NO turns signing off completely, because CI has no Apple
+      # certificate or provisioning profile; the result must be signed later by the user
+      # (with their own team and the CarPlay entitlement) before it can be installed.
       - name: Build for iOS device (Release, unsigned)
         run: |
           .github/scripts/xcodebuild-annotate.sh build-device.log build \
@@ -65,6 +111,8 @@ jobs:
             -derivedDataPath build/device \
             CODE_SIGNING_ALLOWED=NO
 
+      # Make an .ipa: an .ipa is a zip file with the .app inside a "Payload" folder.
+      # Copies the built app there, zips it as CarMirror-unsigned.ipa and prints its size.
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
@@ -72,6 +120,7 @@ jobs:
           zip -qry CarMirror-unsigned.ipa Payload
           ls -lh CarMirror-unsigned.ipa
 
+      # Upload the .ipa as a downloadable artifact of the run, kept for 14 days.
       - name: Upload IPA
         uses: actions/upload-artifact@v7
         with:
@@ -79,6 +128,9 @@ jobs:
           path: CarMirror-unsigned.ipa
           retention-days: 14
 
+      # Upload the test result bundle (open it in Xcode to see each test). `if: always()`
+      # runs this even when tests failed, which is when it is most useful; nothing is uploaded
+      # (and no error raised) if the tests never got far enough to create it.
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -88,6 +140,8 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      # Upload the full xcodebuild logs (build-test.log, build-device.log), also on failure,
+      # so build problems can be read in full.
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v7
