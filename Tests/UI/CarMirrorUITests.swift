@@ -43,6 +43,10 @@ final class CarMirrorUITests: XCTestCase {
         // `app` may still be nil if setUp itself failed.
         if let app {
             for line in app.debugDescription.split(separator: "\n").prefix(150) { print("UITREE| \(line)") }
+            // Also print SpringBoard's tree (the system layer above the app), where banners
+            // and system sheets that cover the app live.
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            for line in springboard.debugDescription.split(separator: "\n").prefix(60) { print("UITREE| \(line)") }
         }
         super.record(issue)
     }
@@ -57,6 +61,15 @@ final class CarMirrorUITests: XCTestCase {
             candidate.tap()
             return
         }
+    }
+
+    /// Helper: waits up to `timeout` seconds until `element` can actually receive a tap, then
+    /// taps it. An element can exist but be covered for a moment (for example by a system
+    /// banner sliding over the top of the screen after login), and a plain `tap()` would fail.
+    private func tapWhenHittable(_ element: XCUIElement, timeout: TimeInterval = 10) {
+        let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: element)
+        wait(for: [hittable], timeout: timeout)
+        element.tap()
     }
 
     /// Helper: finds the first static text whose label contains `text`. Matching on part of
@@ -152,17 +165,18 @@ final class CarMirrorUITests: XCTestCase {
         // Live TV section appears once sign-in finished.
         let live = element("section-live")
         XCTAssertTrue(live.waitForExistence(timeout: 10))
-        live.tap()
+        // The Live TV row is the top row, right under the area a system banner can cover.
+        tapWhenHittable(live)
 
         // The fake server's "News" category.
         let news = app.buttons["News"]
         XCTAssertTrue(news.waitForExistence(timeout: 10))
-        news.tap()
+        tapWhenHittable(news)
 
         // Channel row for stream ID 101 ("Demo News HD").
         let channel = element("stream-101")
         XCTAssertTrue(channel.waitForExistence(timeout: 10))
-        channel.tap()
+        tapWhenHittable(channel)
 
         // Tapping a channel starts playback and shows the now-playing bar with its name.
         let bar = element("nowPlayingBar")
@@ -180,11 +194,11 @@ final class CarMirrorUITests: XCTestCase {
         signIn()
         // Close iOS's "Save Password?" sheet if it appears, so it doesn't cover the app.
         dismissSavePasswordPrompt()
-        element("section-vod").tap()
+        tapWhenHittable(element("section-vod"))
         // Match on part of the label: the row's label also includes its icon.
         let all = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "All Movies")).firstMatch
         XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
+        tapWhenHittable(all)
         // The MKV movie row shows "MKV · may not play".
         XCTAssertTrue(staticText(containing: "may not play").waitForExistence(timeout: 10))
     }
@@ -197,7 +211,7 @@ final class CarMirrorUITests: XCTestCase {
         dismissSavePasswordPrompt()
         let signOut = element("signOutButton")
         XCTAssertTrue(signOut.waitForExistence(timeout: 10))
-        signOut.tap()
+        tapWhenHittable(signOut)
 
         // Confirmation dialog button.
         let confirm = element("confirmSignOutButton")

@@ -10,7 +10,8 @@
 #  it generates the Xcode project with XcodeGen, runs the unit and UI tests on an iPhone
 #  simulator (against the built-in fake Xtream server), builds an unsigned Release app for
 #  real iPhones, packages it as an .ipa and uploads the .ipa, test results and build logs
-#  as downloadable artifacts.
+#  as downloadable artifacts. When a version tag (v*) is pushed and everything passes,
+#  it also publishes a GitHub release with the .ipa attached.
 #
 
 # Name shown in the Actions tab and in the README badge.
@@ -18,9 +19,11 @@ name: Build
 
 # When the workflow runs.
 on:
-  # On every push to main.
+  # On every push to main, and on every pushed version tag such as v0.1.0
+  # (tags also run the "release" job at the bottom of this file).
   push:
     branches: [main]
+    tags: ['v*']
   # On every pull request.
   pull_request:
   # And by hand from the Actions tab ("Run workflow").
@@ -149,3 +152,40 @@ jobs:
           name: build-logs
           path: build-*.log
           retention-days: 7
+
+  # Second job: publish a GitHub release. Runs only for version tags.
+  release:
+    name: Publish GitHub release
+    # Skip this job for normal pushes and pull requests; run it only for tags starting with "v".
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build   # only release if tests and builds passed
+    # Publishing a release needs no Mac, so the cheaper and faster Linux runner is used.
+    runs-on: ubuntu-latest
+    # The built-in GITHUB_TOKEN may create releases and upload files to them in this repo.
+    permissions:
+      contents: write
+    steps:
+      # Check out the repository so the release notes in docs/releases/ are available.
+      - uses: actions/checkout@v7
+
+      # Download the .ipa the "build" job uploaded, so the release ships exactly what was tested.
+      - uses: actions/download-artifact@v8
+        with:
+          name: CarMirror-unsigned-ipa
+
+      # Create the release with the GitHub CLI: rename the .ipa to include the version, use
+      # docs/releases/<tag>.md as release notes if it exists (else GitHub's auto-generated
+      # notes), check that the tag exists, and mark v0.x and tags with a "-" (e.g. v1.0-beta)
+      # as pre-releases.
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ipa="CarMirror-${TAG}-unsigned.ipa"
+          mv CarMirror-unsigned.ipa "$ipa"
+          notes="docs/releases/${TAG}.md"
+          args=(--title "CarMirror ${TAG}" --verify-tag)
+          if [ -f "$notes" ]; then args+=(--notes-file "$notes"); else args+=(--generate-notes); fi
+          case "$TAG" in v0.*|*-*) args+=(--prerelease);; esac
+          gh release create "$TAG" "$ipa" "${args[@]}"
