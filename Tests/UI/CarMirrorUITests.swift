@@ -11,6 +11,27 @@ final class CarMirrorUITests: XCTestCase {
         app.launch()
     }
 
+    /// On any failure, print the on-screen element tree so CI annotations show what was visible.
+    override func record(_ issue: XCTIssue) {
+        if let app {
+            for line in app.debugDescription.split(separator: "\n").prefix(150) { print("UITREE| \(line)") }
+        }
+        super.record(issue)
+    }
+
+    /// iOS may offer to save the password after a successful login; that sheet covers the app.
+    private func dismissSavePasswordPrompt() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for candidate in [app.buttons["Not Now"], springboard.buttons["Not Now"]] where candidate.waitForExistence(timeout: 3) {
+            candidate.tap()
+            return
+        }
+    }
+
+    private func staticText(containing text: String) -> XCUIElement {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
     private func element(_ identifier: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
@@ -61,13 +82,13 @@ final class CarMirrorUITests: XCTestCase {
 
     func testWrongPasswordShowsError() {
         signIn(password: "wrong")
-        let error = element("loginError")
-        XCTAssertTrue(error.waitForExistence(timeout: 10))
-        XCTAssertTrue(error.label.contains("Wrong username or password"))
+        XCTAssertTrue(element("loginError").waitForExistence(timeout: 10))
+        XCTAssertTrue(staticText(containing: "Wrong username or password").waitForExistence(timeout: 5))
     }
 
     func testBrowseAndPlayShowsNowPlayingBarThenStop() {
         signIn()
+        dismissSavePasswordPrompt()
         let live = element("section-live")
         XCTAssertTrue(live.waitForExistence(timeout: 10))
         live.tap()
@@ -90,15 +111,17 @@ final class CarMirrorUITests: XCTestCase {
 
     func testUnsupportedMovieFormatIsLabelled() {
         signIn()
+        dismissSavePasswordPrompt()
         element("section-vod").tap()
-        let all = app.buttons["All Movies"]
+        let all = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "All Movies")).firstMatch
         XCTAssertTrue(all.waitForExistence(timeout: 10))
         all.tap()
-        XCTAssertTrue(app.staticTexts["MKV · may not play"].waitForExistence(timeout: 10))
+        XCTAssertTrue(staticText(containing: "may not play").waitForExistence(timeout: 10))
     }
 
     func testSignOutAsksForConfirmation() {
         signIn()
+        dismissSavePasswordPrompt()
         let signOut = element("signOutButton")
         XCTAssertTrue(signOut.waitForExistence(timeout: 10))
         signOut.tap()

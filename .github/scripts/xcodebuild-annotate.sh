@@ -13,6 +13,11 @@ problems=$(grep -E "error:|Test Case .* failed|\*\* (BUILD|TEST) FAILED" "$log" 
 if [ -n "$problems" ]; then
   echo "::error title=${log}::$(printf '%s\n' "$problems" | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"}1')"
 fi
-grep -E "Executed [0-9]+ tests?|\*\* (BUILD|TEST) SUCCEEDED" "$log" | tail -3 | sed 's/^/::notice::/'
+grep -E "Test Suite '.+\.xctest' (passed|failed)|\*\* (BUILD|TEST) SUCCEEDED" "$log" | sort -u | sed 's/^/::notice::/'
+grep -E "Executed [0-9]+ tests?" "$log" | sed -E 's/^[[:space:]]+//' | sort -u | sed 's/^/::notice::/'
+tree=$(grep "UITREE| " "$log" | sed 's/^.*UITREE| //' | head -150)
+if [ -n "$tree" ]; then
+  echo "::warning title=Screen at first UI test failure::$(printf '%s\n' "$tree" | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"}1')"
+fi
 grep -E "Test Case .* (passed|failed)|error:" "$log" | tail -80
 exit $status
