@@ -22,13 +22,14 @@ enum CredentialStore {
         return try? JSONDecoder().decode(XtreamAccount.self, from: data)
     }
 
-    static func save(_ account: XtreamAccount) {
-        guard let data = try? JSONEncoder().encode(account) else { return }
+    @discardableResult
+    static func save(_ account: XtreamAccount) -> OSStatus {
+        guard let data = try? JSONEncoder().encode(account) else { return errSecParam }
         SecItemDelete(baseQuery as CFDictionary)
         var query = baseQuery
         query[kSecValueData as String] = data
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(query as CFDictionary, nil)
+        return SecItemAdd(query as CFDictionary, nil)
     }
 
     static func delete() { SecItemDelete(baseQuery as CFDictionary) }

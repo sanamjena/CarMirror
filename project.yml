@@ -11,7 +11,6 @@ targets:
   CarMirror:
     type: application
     platform: iOS
-    scheme: {}
     sources: [App, Shared]
     settings:
       base:
@@ -62,3 +61,38 @@ targets:
       path: BroadcastExtension/CarMirrorBroadcast.entitlements
       properties:
         com.apple.security.application-groups: [group.com.example.carmirror]
+  CarMirrorTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/Unit]
+    dependencies:
+      - target: CarMirror
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror.tests
+  CarMirrorUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/UI]
+    dependencies:
+      - target: CarMirror
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror.uitests
+schemes:
+  CarMirror:
+    build:
+      targets:
+        CarMirror: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: true
+      targets:
+        - CarMirrorTests
+        - CarMirrorUITests
+    archive:
+      config: Release

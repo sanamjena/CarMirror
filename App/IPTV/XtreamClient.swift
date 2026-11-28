@@ -17,18 +17,34 @@ struct XtreamAccount: Codable, Equatable {
     }
 }
 
-enum XtreamError: LocalizedError {
+enum XtreamError: LocalizedError, Equatable {
     case invalidServerURL
     case authFailed(String)
     case http(Int)
     case badResponse
+    case network(URLError.Code)
 
     var errorDescription: String? {
         switch self {
         case .invalidServerURL: return "That server URL doesn't look right."
         case .authFailed(let msg): return msg
-        case .http(let code): return "Server returned HTTP \(code)."
+        case .http(401), .http(403): return "The server rejected your username or password."
+        case .http(let code): return "The server returned an error (HTTP \(code)). Try again later."
         case .badResponse: return "The server sent a response CarMirror couldn't read."
+        case .network(let code):
+            switch code {
+            case .notConnectedToInternet, .networkConnectionLost:
+                return "You're offline. Check your internet connection."
+            case .timedOut:
+                return "The server took too long to respond. Try again."
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return "Can't reach the server. Check the URL and port."
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                 .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
+                return "Secure connection failed. Try http:// instead of https://."
+            default:
+                return "Network error. Check the server URL and try again."
+            }
         }
     }
 }
@@ -62,6 +78,12 @@ struct XtreamStream: Decodable, Identifiable, Hashable {
     let iconURL: URL?
     let containerExtension: String?
 
+    /// AVPlayer can't play mkv/avi/etc. Live streams are always requested as HLS.
+    var isNativelyPlayable: Bool {
+        guard let ext = containerExtension?.lowercased(), !ext.isEmpty else { return true }
+        return ["mp4", "m4v", "mov", "m3u8"].contains(ext)
+    }
+
     private enum CodingKeys: String, CodingKey { case stream_id, name, stream_icon, container_extension }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -75,6 +97,10 @@ struct XtreamStream: Decodable, Identifiable, Hashable {
 /// Minimal client for the Xtream Codes `player_api.php` API.
 struct XtreamClient {
     let account: XtreamAccount
+    var session: URLSession = XtreamClient.defaultSession
+
+    /// Replaced by a mock session in UI tests (see MockXtreamServer.swift).
+    static var defaultSession: URLSession = .shared
 
     func authenticate() async throws {
         struct UserInfo: Decodable {
@@ -117,11 +143,16 @@ struct XtreamClient {
     func playbackURL(for stream: XtreamStream, in section: XtreamSection) -> URL {
         let kind = section == .live ? "live" : "movie"
         let ext = section == .live ? "m3u8" : (stream.containerExtension ?? "mp4")
-        return account.serverURL
-            .appendingPathComponent(kind)
-            .appendingPathComponent(account.username)
-            .appendingPathComponent(account.password)
-            .appendingPathComponent("\(stream.id).\(ext)")
+        let path = [kind, Self.encode(account.username), Self.encode(account.password),
+                    "\(Self.encode(stream.id)).\(ext)"].joined(separator: "/")
+        return URL(string: account.serverURL.absoluteString + "/" + path) ?? account.serverURL
+    }
+
+    /// Percent-encodes one path segment, including "/", "?" and "#" that may appear in passwords.
+    private static func encode(_ segment: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#;")
+        return segment.addingPercentEncoding(withAllowedCharacters: allowed) ?? segment
     }
 
     private func request(action: String?, extra: [URLQueryItem] = []) async throws -> Data {
@@ -135,7 +166,13 @@ struct XtreamClient {
 
         var req = URLRequest(url: url, timeoutInterval: 30)
         req.setValue("CarMirror", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch let error as URLError {
+            throw XtreamError.network(error.code)
+        }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw XtreamError.http(http.statusCode)
         }

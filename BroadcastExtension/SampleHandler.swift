@@ -33,8 +33,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
 
         var image = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
-        let longEdge = max(image.extent.width, image.extent.height)
-        let scale = min(1, MirrorConfig.maxLongEdge / longEdge)
+        let scale = MirrorConfig.frameScale(width: image.extent.width, height: image.extent.height)
         if scale < 1 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
 
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)

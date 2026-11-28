@@ -12,9 +12,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build iOS app (unsigned)
+    name: Test and build iOS app
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -27,29 +27,43 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build for iOS Simulator
+      - name: Pick an iPhone simulator
+        id: sim
         run: |
-          set -o pipefail
-          xcodebuild build \
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          best = None
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              if "iOS" not in runtime:
+                  continue
+              version = tuple(int(p) for p in runtime.split("iOS-")[-1].split("-"))
+              for d in devices:
+                  if d["name"].startswith("iPhone") and (best is None or version > best[0]):
+                      best = (version, d["udid"], d["name"])
+          print(best[1])
+          print("Using", best[2], "iOS", ".".join(map(str, best[0])), file=sys.stderr)
+          ')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit and UI tests
+        run: |
+          .github/scripts/xcodebuild-annotate.sh build-test.log test \
             -project CarMirror.xcodeproj \
             -scheme CarMirror \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/sim \
-            CODE_SIGNING_ALLOWED=NO | tee build-sim.log | grep -E "error:|warning:|BUILD" || true
-          grep -q "BUILD SUCCEEDED" build-sim.log
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/test \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 
       - name: Build for iOS device (Release, unsigned)
         run: |
-          set -o pipefail
-          xcodebuild build \
+          .github/scripts/xcodebuild-annotate.sh build-device.log build \
             -project CarMirror.xcodeproj \
             -scheme CarMirror \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/device \
-            CODE_SIGNING_ALLOWED=NO | tee build-device.log | grep -E "error:|warning:|BUILD" || true
-          grep -q "BUILD SUCCEEDED" build-device.log
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Package unsigned IPA
         run: |
@@ -64,6 +78,15 @@ jobs:
           name: CarMirror-unsigned-ipa
           path: CarMirror-unsigned.ipa
           retention-days: 14
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: build/TestResults.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Upload build logs
         if: always()
