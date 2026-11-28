@@ -7,7 +7,7 @@
 ![Platform](https://img.shields.io/badge/platform-iOS%2016%2B-blue?logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-5-orange?logo=swift)
 ![CarPlay](https://img.shields.io/badge/CarPlay-navigation%20app-black)
-![Status](https://img.shields.io/badge/status-prototype-yellow)
+![Status](https://img.shields.io/badge/status-builds%20%C2%B7%20untested%20on%20device-yellow)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Build](https://github.com/sanamjena/CarMirror/actions/workflows/build.yml/badge.svg)](https://github.com/sanamjena/CarMirror/actions/workflows/build.yml)
 
@@ -22,8 +22,10 @@
 > [CarPlay navigation entitlement](https://developer.apple.com/contact/carplay/) from Apple to run it in a real car.
 
 > [!NOTE]
-> **Status: early prototype.** The code is complete but hasn't been built or tested on a device yet.
-> Expect to fix a few things the first time you build it in Xcode.
+> **Status: compiles, not yet tested on a device.** Every push is built in the cloud by
+> [GitHub Actions](https://github.com/sanamjena/CarMirror/actions/workflows/build.yml) for both the
+> iOS Simulator and real iPhones. The app hasn't been run on an iPhone or in a car yet, so expect
+> some fixes at that stage.
 
 ## ✨ Features
 
@@ -80,6 +82,25 @@ Then:
 2. Set `DEVELOPMENT_TEAM` in `project.yml`, or pick your team in Xcode.
 3. Run `xcodegen` again, then build and run the **CarMirror** scheme on your iPhone.
 4. To test without a car: in the Simulator, open **I/O → External Displays → CarPlay**, or use Apple's standalone *CarPlay Simulator* from Additional Tools for Xcode.
+
+## ☁️ Cloud builds (GitHub Actions)
+
+Every push to `main`, every pull request, and any manual run (**Actions → Build → Run workflow**)
+builds the app on a macOS runner with [`.github/workflows/build.yml`](.github/workflows/build.yml):
+
+1. Installs XcodeGen and generates the Xcode project
+2. Builds for the **iOS Simulator** (Debug)
+3. Builds for **iOS devices** (Release, unsigned)
+4. Packages and uploads **`CarMirror-unsigned-ipa`** (kept 14 days) plus the build logs
+
+To download the IPA, open the latest successful
+[Build run](https://github.com/sanamjena/CarMirror/actions/workflows/build.yml) and look under **Artifacts**.
+
+> [!IMPORTANT]
+> The IPA is **unsigned**. Tools like Sideloadly or AltStore can sign it so it installs on your
+> phone, but they **can't add the CarPlay entitlement**. Without it, the app works on the phone but
+> doesn't show up on the car screen. For CarPlay, sign it yourself in Xcode with a provisioning
+> profile that includes `com.apple.developer.carplay-maps`.
 
 ## 📖 Usage
 
