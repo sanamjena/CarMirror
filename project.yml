@@ -1,0 +1,61 @@
+name: CarMirror
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: ""   # set your Apple team ID
+targets:
+  CarMirror:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: CarMirror
+        UILaunchScreen: {}
+        NSLocationWhenInUseUsageDescription: CarMirror uses your speed to pause the car screen while driving.
+        NSLocationAlwaysAndWhenInUseUsageDescription: CarMirror uses your speed to pause the car screen while driving.
+        UIBackgroundModes: [location]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Phone
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).PhoneSceneDelegate
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: CarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
+    entitlements:
+      path: App/CarMirror.entitlements
+      properties:
+        com.apple.developer.carplay-maps: true
+        com.apple.security.application-groups: [group.com.example.carmirror]
+    dependencies:
+      - target: CarMirrorBroadcast
+  CarMirrorBroadcast:
+    type: app-extension
+    platform: iOS
+    sources: [BroadcastExtension, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror.broadcast
+    info:
+      path: BroadcastExtension/Info.plist
+      properties:
+        CFBundleDisplayName: CarMirror
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    entitlements:
+      path: BroadcastExtension/CarMirrorBroadcast.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.example.carmirror]
