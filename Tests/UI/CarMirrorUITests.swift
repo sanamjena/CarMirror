@@ -35,6 +35,36 @@ final class CarMirrorUITests: XCTestCase {
         app.launch()
     }
 
+    /// Called by XCTest for every failure. Before recording it, prints the app's current
+    /// element tree (up to 150 lines, each prefixed "UITREE| "). The CI script turns those
+    /// lines into an annotation, so a failure can be diagnosed from the run page without
+    /// downloading screenshots.
+    override func record(_ issue: XCTIssue) {
+        // `app` may still be nil if setUp itself failed.
+        if let app {
+            for line in app.debugDescription.split(separator: "\n").prefix(150) { print("UITREE| \(line)") }
+        }
+        super.record(issue)
+    }
+
+    /// After a successful login, iOS may offer to save the password. That sheet covers the
+    /// app and makes its buttons "not hittable", so tap "Not Now" if it appears within 3 s.
+    /// The sheet can belong to the app or to SpringBoard (the home screen process), so both
+    /// are checked. If it never appears, this simply returns.
+    private func dismissSavePasswordPrompt() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for candidate in [app.buttons["Not Now"], springboard.buttons["Not Now"]] where candidate.waitForExistence(timeout: 3) {
+            candidate.tap()
+            return
+        }
+    }
+
+    /// Helper: finds the first static text whose label contains `text`. Matching on part of
+    /// the label avoids depending on extra words iOS adds, such as an icon's name.
+    private func staticText(containing text: String) -> XCUIElement {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
     /// Helper: finds the first element of any type with this accessibility identifier.
     /// Searching all types means the test doesn't depend on whether SwiftUI renders an item
     /// as a button, cell or other element.
@@ -106,10 +136,10 @@ final class CarMirrorUITests: XCTestCase {
     /// Signing in with a wrong password shows the "Wrong username or password" error on the form.
     func testWrongPasswordShowsError() {
         signIn(password: "wrong")
-        let error = element("loginError")
-        // Up to 10 s for the (fake) server round trip and the UI update.
-        XCTAssertTrue(error.waitForExistence(timeout: 10))
-        XCTAssertTrue(error.label.contains("Wrong username or password"))
+        // The error row appears once the (fake) server round trip and UI update finish (up to 10 s).
+        XCTAssertTrue(element("loginError").waitForExistence(timeout: 10))
+        // Check the error's text, not the row itself: the identifier can land on the icon.
+        XCTAssertTrue(staticText(containing: "Wrong username or password").waitForExistence(timeout: 5))
     }
 
     /// Full browse-and-play flow: sign in, open Live TV, pick the News category, tap the
@@ -117,6 +147,8 @@ final class CarMirrorUITests: XCTestCase {
     /// and check the bar goes away.
     func testBrowseAndPlayShowsNowPlayingBarThenStop() {
         signIn()
+        // Close iOS's "Save Password?" sheet if it appears, so it doesn't cover the app.
+        dismissSavePasswordPrompt()
         // Live TV section appears once sign-in finished.
         let live = element("section-live")
         XCTAssertTrue(live.waitForExistence(timeout: 10))
@@ -146,17 +178,23 @@ final class CarMirrorUITests: XCTestCase {
     /// warning the user before they tap a format AVPlayer can't handle.
     func testUnsupportedMovieFormatIsLabelled() {
         signIn()
+        // Close iOS's "Save Password?" sheet if it appears, so it doesn't cover the app.
+        dismissSavePasswordPrompt()
         element("section-vod").tap()
-        let all = app.buttons["All Movies"]
+        // Match on part of the label: the row's label also includes its icon.
+        let all = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "All Movies")).firstMatch
         XCTAssertTrue(all.waitForExistence(timeout: 10))
         all.tap()
-        XCTAssertTrue(app.staticTexts["MKV · may not play"].waitForExistence(timeout: 10))
+        // The MKV movie row shows "MKV · may not play".
+        XCTAssertTrue(staticText(containing: "may not play").waitForExistence(timeout: 10))
     }
 
     /// Sign Out first asks for confirmation; after confirming, the sign-in form (server field)
     /// is shown again.
     func testSignOutAsksForConfirmation() {
         signIn()
+        // Close iOS's "Save Password?" sheet if it appears, so it doesn't cover the app.
+        dismissSavePasswordPrompt()
         let signOut = element("signOutButton")
         XCTAssertTrue(signOut.waitForExistence(timeout: 10))
         signOut.tap()

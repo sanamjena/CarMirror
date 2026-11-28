@@ -42,9 +42,21 @@ if [ -n "$problems" ]; then
   # (awk joins the lines with that separator); GitHub turns them back into line breaks.
   echo "::error title=${log}::$(printf '%s\n' "$problems" | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"}1')"
 fi
-# Show a short success summary as "::notice" annotations: the "Executed N tests" counts and
-# "** BUILD/TEST SUCCEEDED **", keeping only the last 3 such lines.
-grep -E "Executed [0-9]+ tests?|\*\* (BUILD|TEST) SUCCEEDED" "$log" | tail -3 | sed 's/^/::notice::/'
+# Show success summaries as "::notice" annotations: one line per test bundle
+# ("Test Suite 'CarMirrorTests.xctest' passed ...") and "** BUILD/TEST SUCCEEDED **".
+# sort -u removes the duplicates xcodebuild prints.
+grep -E "Test Suite '.+\.xctest' (passed|failed)|\*\* (BUILD|TEST) SUCCEEDED" "$log" | sort -u | sed 's/^/::notice::/'
+# Also one notice per distinct "Executed N tests, with M failures" summary, with the
+# leading indentation removed so identical summaries collapse into one.
+grep -E "Executed [0-9]+ tests?" "$log" | sed -E 's/^[[:space:]]+//' | sort -u | sed 's/^/::notice::/'
+# The UI tests print the on-screen element tree prefixed with "UITREE| " when they fail.
+# Collect up to 150 of those lines (the first failure's tree) without the prefix.
+tree=$(grep "UITREE| " "$log" | sed 's/^.*UITREE| //' | head -150)
+# If any were printed, show them as one "::warning" annotation, encoded the same way as the
+# errors above, so the run page shows what was on screen when the test failed.
+if [ -n "$tree" ]; then
+  echo "::warning title=Screen at first UI test failure::$(printf '%s\n' "$tree" | sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"}1')"
+fi
 # Also print the last 80 test results and errors in the step's console output for quick reading.
 grep -E "Test Case .* (passed|failed)|error:" "$log" | tail -80
 # Exit with xcodebuild's code, so the CI step fails exactly when xcodebuild failed.
