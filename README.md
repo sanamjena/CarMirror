@@ -8,6 +8,8 @@
 ![Swift](https://img.shields.io/badge/Swift-5-orange?logo=swift)
 ![CarPlay](https://img.shields.io/badge/CarPlay-navigation%20app-black)
 ![Status](https://img.shields.io/badge/status-prototype-yellow)
+![License](https://img.shields.io/badge/license-MIT-green)
+[![Build](https://github.com/sanamjena/CarMirror/actions/workflows/build.yml/badge.svg)](https://github.com/sanamjena/CarMirror/actions/workflows/build.yml)
 
 </div>
 
@@ -157,3 +159,7 @@ CarMirror/
 
 CarMirror isn't affiliated with Apple, YouTube or any IPTV provider. Use the IPTV features only with
 a subscription you are licensed to use.
+
+## 📄 License
+
+Released under the [MIT License](LICENSE).
