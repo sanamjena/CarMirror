@@ -78,10 +78,21 @@ final class CarMirrorUITests: XCTestCase {
     /// Helper: waits up to `timeout` seconds until `element` can actually receive a tap, then
     /// taps it. An element can exist but be covered for a moment (for example by a system
     /// banner sliding over the top of the screen after login), and a plain `tap()` would fail.
-    private func tapWhenHittable(_ element: XCUIElement, timeout: TimeInterval = 10) {
-        let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: element)
-        wait(for: [hittable], timeout: timeout)
-        element.tap()
+    private func tapWhenHittable(_ element: XCUIElement, timeout: TimeInterval = 15) {
+        // Poll instead of a single wait: iOS's "Save Password?" sheet can appear several
+        // seconds after login (later than dismissSavePasswordPrompt waits on a slow first
+        // run), so it's dismissed here whenever it shows up while we wait.
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let notNow = app.buttons["Not Now"]
+            if notNow.exists && notNow.isHittable { notNow.tap() }
+            if element.exists && element.isHittable {
+                element.tap()
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        XCTFail("\(element) never became tappable")
     }
 
     /// Helper: finds the first static text whose label contains `text`. Matching on part of
