@@ -254,7 +254,6 @@ struct XtreamSeason: Identifiable, Hashable {
     /// Label shown in lists ("Season 1").
     var title: String { "Season \(number)" }
 }
-}
 
 /// Minimal client for the Xtream Codes `player_api.php` API.
 ///
