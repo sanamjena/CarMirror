@@ -37,8 +37,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let scale = min(1, MirrorConfig.maxLongEdge / longEdge)
         if scale < 1 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
 
-        let options = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption:
-                        MirrorConfig.jpegQuality]
+        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        let options: [CIImageRepresentationOption: Any] = [quality: MirrorConfig.jpegQuality]
         if let jpeg = ciContext.jpegRepresentation(of: image, colorSpace: colorSpace, options: options) {
             FrameChannel.shared.publish(frame: jpeg)
         }

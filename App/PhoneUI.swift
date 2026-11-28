@@ -42,7 +42,7 @@ struct MirrorTabView: View {
             Text("CarMirror").font(.largeTitle.bold())
             Label(model.broadcasting ? "Sharing screen" : "Not sharing",
                   systemImage: model.broadcasting ? "dot.radiowaves.left.and.right" : "pause.circle")
-                .foregroundStyle(model.broadcasting ? .green : .secondary)
+                .foregroundStyle(model.broadcasting ? Color.green : Color.secondary)
             BroadcastPicker().frame(width: 80, height: 80)
             Text("Tap the button, choose CarMirror, then Start Broadcast. Open CarMirror on your car's CarPlay screen. The mirror pauses automatically while the car is moving.")
                 .multilineTextAlignment(.center)
