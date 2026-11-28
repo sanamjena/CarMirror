@@ -42,11 +42,18 @@ final class CarMirrorUITests: XCTestCase {
     override func record(_ issue: XCTIssue) {
         // `app` may still be nil if setUp itself failed.
         if let app {
-            for line in app.debugDescription.split(separator: "\n").prefix(150) { print("UITREE| \(line)") }
-            // Also print SpringBoard's tree (the system layer above the app), where banners
-            // and system sheets that cover the app live.
+            // SpringBoard (the system layer above the app, where banners and system sheets
+            // live) first, then the app. Only lines with a label or identifier are kept, and
+            // memory addresses are dropped, so the dump fits in one CI annotation.
             let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            for line in springboard.debugDescription.split(separator: "\n").prefix(60) { print("UITREE| \(line)") }
+            for (name, target) in [("SPRINGBOARD", springboard), ("APP", app)] {
+                print("UITREE| ---- \(name)")
+                let lines = target.debugDescription.split(separator: "\n")
+                    .filter { $0.contains("label:") || $0.contains("identifier:") || $0.contains("Alert") || $0.contains("Sheet") }
+                    .map { $0.replacingOccurrences(of: #"0x[0-9a-f]+, "#, with: "", options: .regularExpression)
+                              .replacingOccurrences(of: #"^\s+"#, with: "", options: .regularExpression) }
+                for line in lines.prefix(70) { print("UITREE| \(line)") }
+            }
         }
         super.record(issue)
     }
@@ -57,9 +64,14 @@ final class CarMirrorUITests: XCTestCase {
     /// are checked. If it never appears, this simply returns.
     private func dismissSavePasswordPrompt() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for candidate in [app.buttons["Not Now"], springboard.buttons["Not Now"]] where candidate.waitForExistence(timeout: 3) {
-            candidate.tap()
-            return
+        // Wait once for the usual "Not Now", then try the other wordings iOS versions use.
+        let labels = ["Not Now", "Not now", "Never for This Website", "Never for This App"]
+        _ = app.buttons["Not Now"].waitForExistence(timeout: 3) || springboard.buttons["Not Now"].exists
+        for label in labels {
+            for candidate in [app.buttons[label], springboard.buttons[label]] where candidate.exists {
+                candidate.tap()
+                return
+            }
         }
     }
 
