@@ -1,8 +1,17 @@
 import UIKit
+import AVFoundation
 
-/// Shows the latest phone frame on the car screen; blanks while the car is moving.
+/// Hosts an AVPlayerLayer for IPTV playback on the car screen.
+final class PlayerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+/// Car screen: plays IPTV if something is playing, otherwise shows the phone mirror.
+/// Everything is blanked while the car is moving.
 final class MirrorViewController: UIViewController {
     private let imageView = UIImageView()
+    private let playerView = PlayerView()
     private let statusLabel = UILabel()
     private var frameObserver: DarwinObserver?
     private var stateObserver: DarwinObserver?
@@ -19,6 +28,13 @@ final class MirrorViewController: UIViewController {
         imageView.frame = view.bounds
         imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(imageView)
+
+        playerView.frame = view.bounds
+        playerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        playerView.playerLayer.videoGravity = .resizeAspect
+        playerView.playerLayer.player = PlaybackCenter.shared.player
+        playerView.isHidden = true
+        view.addSubview(playerView)
 
         statusLabel.textColor = .white
         statusLabel.font = .systemFont(ofSize: 22, weight: .semibold)
@@ -38,6 +54,8 @@ final class MirrorViewController: UIViewController {
         stateObserver = DarwinObserver(name: MirrorConfig.stateNotification) { [weak self] in
             self?.updateStatus()
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(playbackChanged),
+                                               name: PlaybackCenter.didChange, object: nil)
         DrivingMonitor.shared.onChange = { [weak self] in self?.updateStatus() }
         DrivingMonitor.shared.start()
 
@@ -49,8 +67,11 @@ final class MirrorViewController: UIViewController {
 
     deinit { staleTimer?.invalidate() }
 
+    @objc private func playbackChanged() { updateStatus() }
+
     private func frameArrived() {
-        guard !decoding, !DrivingMonitor.shared.isMoving else { return }
+        guard !decoding, !DrivingMonitor.shared.isMoving,
+              PlaybackCenter.shared.nowPlaying == nil else { return }
         decoding = true
         decodeQueue.async { [weak self] in
             let image = FrameChannel.shared.latestFrame()
@@ -69,11 +90,14 @@ final class MirrorViewController: UIViewController {
 
     private func updateStatus() {
         let monitor = DrivingMonitor.shared
+        let iptvPlaying = PlaybackCenter.shared.nowPlaying != nil
         let message: String?
         if !monitor.isAuthorized {
             message = "Allow location access in CarMirror on your iPhone.\nThe mirror only works while parked."
         } else if monitor.isMoving {
             message = "Paused while driving"
+        } else if iptvPlaying {
+            message = nil
         } else if !FrameChannel.shared.isBroadcastActive {
             message = "Start the broadcast in CarMirror on your iPhone"
         } else if Date().timeIntervalSince(lastFrameDate) > 3 {
@@ -83,7 +107,9 @@ final class MirrorViewController: UIViewController {
         }
         statusLabel.text = message
         statusLabel.isHidden = message == nil
-        imageView.isHidden = message != nil
-        if message != nil { imageView.image = nil }
+        playerView.isHidden = message != nil || !iptvPlaying
+        imageView.isHidden = message != nil || iptvPlaying
+        if !imageView.isHidden { return }
+        imageView.image = nil
     }
 }

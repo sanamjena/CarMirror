@@ -22,7 +22,9 @@ targets:
         UILaunchScreen: {}
         NSLocationWhenInUseUsageDescription: CarMirror uses your speed to pause the car screen while driving.
         NSLocationAlwaysAndWhenInUseUsageDescription: CarMirror uses your speed to pause the car screen while driving.
-        UIBackgroundModes: [location]
+        UIBackgroundModes: [location, audio]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true   # many Xtream servers are plain http
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations:

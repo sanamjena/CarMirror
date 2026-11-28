@@ -8,7 +8,7 @@ final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = UIHostingController(rootView: ContentView())
+        window.rootViewController = UIHostingController(rootView: RootTabView())
         window.makeKeyAndVisible()
         self.window = window
     }
@@ -25,7 +25,16 @@ final class PhoneModel: ObservableObject {
     }
 }
 
-struct ContentView: View {
+struct RootTabView: View {
+    var body: some View {
+        TabView {
+            MirrorTabView().tabItem { Label("Mirror", systemImage: "rectangle.on.rectangle") }
+            IPTVRootView().tabItem { Label("IPTV", systemImage: "tv") }
+        }
+    }
+}
+
+struct MirrorTabView: View {
     @StateObject private var model = PhoneModel()
 
     var body: some View {
