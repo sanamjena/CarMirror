@@ -6,117 +6,178 @@
 //  Date: 28 November 2026
 //
 //  Purpose:
-//  Handles the CarPlay screen. iOS calls this delegate when the iPhone is plugged
-//  into (or wirelessly joins) a CarPlay car and the user opens CarMirror there.
-//  Because the app is registered as a CarPlay *navigation* app, CarPlay hands it a
-//  CPWindow it may draw its own pixels in; this file puts MirrorViewController in
-//  that window and shows a Stop button while IPTV is active.
+//  Connects CarMirror to the car's CarPlay screen. It registers as a CarPlay navigation
+//  app (the only kind allowed to draw its own pixels), puts MirrorViewController in the
+//  car window, and adds the car-screen controls:
+//  - a "TV" button that opens a menu of Live TV, Movies, Series and For You (Trakt),
+//  - playback buttons: previous, play/pause, next and stop.
+//  CarPlay doesn't pass taps on the video itself to navigation apps, so all touch
+//  control goes through these CarPlay buttons and list screens.
 //
 
 import CarPlay
 import Combine
 
-/// Connects as a CarPlay navigation app: the CPWindow is ours to draw on.
-///
-/// Registered in Info.plist (project.yml) under the
-/// `CPTemplateApplicationSceneSessionRoleApplication` scene role, so iOS creates it
-/// for the car display. Normal CarPlay apps may only show Apple's templates
-/// (lists, grids); navigation apps also get a `CPWindow` for drawing a map. CarMirror
-/// uses that window to show the mirrored phone screen or IPTV video instead of a map.
-/// All callbacks arrive on the main thread.
+/// Delegate for the CarPlay scene, created by iOS when the phone connects to CarPlay.
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
-    /// CarPlay's controller for the template stack (the system UI layered over our window).
-    /// Kept so the root template stays alive while connected.
+    /// Pushes and pops CarPlay screens (templates).
     private var interfaceController: CPInterfaceController?
-    /// The car-screen window we draw into. Held strongly while CarPlay is connected.
+    /// The car's window, kept so it stays alive while connected.
     private var carWindow: CPWindow?
-    /// The root template. A navigation app must show a `CPMapTemplate`; it is left
-    /// empty (no map) and only used to host the Stop map button.
+    /// The root "map" template that hosts our buttons.
     private var mapTemplate: CPMapTemplate?
-    /// Subscription to IPTV playback state, used to show or hide the Stop button.
-    /// Setting it to nil cancels the subscription.
+    /// Re-draws the playback buttons when playback changes.
     private var playbackSubscription: AnyCancellable?
 
-    /// Called when the car screen connects and CarMirror is opened on it.
-    ///
-    /// - Parameters:
-    ///   - scene: The CarPlay scene (unused directly).
-    ///   - interfaceController: Used to set the root template.
-    ///   - window: The car display's window; we put our own view controller in it.
-    ///
-    /// Side effects: builds the car UI, starts observing playback state and marks
-    /// CarPlay as connected so the phone's Mirror tab shows "Connected".
+    /// The car connected: set up the window, the root template and the buttons.
     func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                   didConnect interfaceController: CPInterfaceController,
                                   to window: CPWindow) {
-        // Keep references; CarPlay doesn't retain these for us.
         self.interfaceController = interfaceController
         carWindow = window
-        // Our view controller fills the car window and decides what to draw
-        // (mirror frames, IPTV video or a status message).
         window.rootViewController = MirrorViewController()
 
-        // A navigation app must have a map template as its root. It draws nothing
-        // itself; our view controller's pixels show through underneath it.
         let mapTemplate = CPMapTemplate()
-        // Hide the template's navigation bar when it isn't being used, so it
-        // covers as little of the video as possible.
-        mapTemplate.automaticallyHidesNavigationBar = true
+        // Keep the navigation bar visible so the TV button is always reachable
+        // (by default CarPlay hides it after a few seconds without interaction).
+        mapTemplate.automaticallyHidesNavigationBar = false
+        mapTemplate.leadingNavigationBarButtons = [
+            CPBarButton(title: "TV") { [weak self] _ in self?.showMenu() }
+        ]
         self.mapTemplate = mapTemplate
-        // No animation: this is the first and only template, shown at connection.
         interfaceController.setRootTemplate(mapTemplate, animated: false, completion: nil)
 
-        // Watch IPTV playback so the car screen gets a Stop button while a channel is
-        // loading, playing or has failed. `$state` is the @Published publisher; it
-        // emits the current value right away and then every change.
-        playbackSubscription = PlaybackCenter.shared.$state
-            // Deliver on the main queue: CarPlay templates must be updated on the main
-            // thread, and this also runs the sink after the new value has been stored.
-            .receive(on: DispatchQueue.main)
-            // `[weak self]` avoids a retain cycle (self owns the subscription, which owns the closure).
-            .sink { [weak self] state in self?.updateMapButtons(for: state) }
-        // Tell the phone UI that a car screen is attached (shown in the Status section).
+        // Any change to state, pause or queue position can change which buttons apply.
+        let playback = PlaybackCenter.shared
+        playbackSubscription = Publishers.MergeMany(
+            playback.$state.map { _ in () }.eraseToAnyPublisher(),
+            playback.$isPaused.map { _ in () }.eraseToAnyPublisher(),
+            playback.$queueIndex.map { _ in () }.eraseToAnyPublisher()
+        )
+        // @Published emits before the new value is stored, so read it on the next main-queue turn.
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] in self?.updateMapButtons() }
         CarConnection.shared.isConnected = true
     }
 
-    /// Called when the car screen goes away (unplugged, car off, or app closed on CarPlay).
-    ///
-    /// Releases everything created in `didConnect` so the view controller, its timers
-    /// and observers are freed and nothing keeps drawing to a window that no longer exists.
+    /// The car disconnected: tear everything down.
     func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                   didDisconnect interfaceController: CPInterfaceController,
                                   from window: CPWindow) {
-        // Phone's Status section switches back to "Not connected".
         CarConnection.shared.isConnected = false
-        // Cancel the playback subscription.
         playbackSubscription = nil
-        // Drop the view controller so its deinit runs (stops its refresh timer).
         window.rootViewController = nil
         carWindow = nil
         mapTemplate = nil
         self.interfaceController = nil
     }
 
-    /// A Stop button on the car screen while IPTV is loading, playing or failed.
-    ///
-    /// - Parameter state: The current IPTV playback state.
-    ///
-    /// Main thread only (called from the main-queue sink above). With `.idle` the
-    /// buttons are removed so the mirror is unobstructed.
-    private func updateMapButtons(for state: PlaybackState) {
-        // The template is nil after disconnect; nothing to update then.
+    // MARK: - Playback buttons
+
+    /// Shows previous / play-pause / next / stop while IPTV is loading, playing or failed
+    /// (CarPlay allows up to four map buttons). Previous and next are greyed out at the
+    /// ends of the queue.
+    private func updateMapButtons() {
         guard let mapTemplate else { return }
-        // Nothing playing: no buttons.
-        guard state != .idle else {
+        let playback = PlaybackCenter.shared
+        guard playback.state != .idle else {
             mapTemplate.mapButtons = []
             return
         }
-        // Map buttons are the only tappable controls a map template offers over the
-        // video. Tapping this one stops IPTV, and the car screen goes back to the mirror.
-        let stop = CPMapButton { _ in PlaybackCenter.shared.stop() }
-        // SF Symbol so it looks like a standard CarPlay control.
-        stop.image = UIImage(systemName: "stop.fill")
-        // Replace (not append) so repeated state changes never add duplicate buttons.
-        mapTemplate.mapButtons = [stop]
+        let previous = mapButton("backward.fill", enabled: playback.hasPrevious) { playback.previous() }
+        let playPause = mapButton(playback.isPaused ? "play.fill" : "pause.fill",
+                                  enabled: playback.state.isActive) { playback.togglePause() }
+        let next = mapButton("forward.fill", enabled: playback.hasNext) { playback.next() }
+        let stop = mapButton("stop.fill", enabled: true) { playback.stop() }
+        mapTemplate.mapButtons = [previous, playPause, next, stop]
+    }
+
+    /// Makes one map button with an SF Symbol.
+    private func mapButton(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> CPMapButton {
+        let button = CPMapButton { _ in action() }
+        button.image = UIImage(systemName: symbol)
+        button.isEnabled = enabled
+        return button
+    }
+
+    // MARK: - TV menu
+
+    /// Opens the top-level TV menu.
+    private func showMenu() {
+        let iptvSignedIn = IPTVModel.shared.account != nil
+        let rows = CarMenu.root(signedInToIPTV: iptvSignedIn, signedInToTrakt: TraktAccount.shared.isSignedIn)
+        pushList(title: "TV") { rows }
+    }
+
+    /// Pushes a list screen that shows "Loading…" until `load` returns its rows, or the
+    /// error message if it throws.
+    private func pushList(title: String, load: @escaping () async throws -> [CarMenuRow]) {
+        guard let interfaceController else { return }
+        let template = CPListTemplate(title: title, sections: [section([CarMenuRow(title: "Loading…", action: .none)])])
+        interfaceController.pushTemplate(template, animated: true, completion: nil)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let rows = CarMenu.limited(try await load(), to: CPListTemplate.maximumItemCount)
+                template.updateSections([self.section(rows)])
+            } catch {
+                template.updateSections([self.section([CarMenuRow(title: "Couldn't load",
+                                                                  detail: error.localizedDescription, action: .none)])])
+            }
+        }
+    }
+
+    /// Converts rows into a CarPlay list section, wiring each row's tap to `perform`.
+    private func section(_ rows: [CarMenuRow]) -> CPListSection {
+        CPListSection(items: rows.map { row in
+            let item = CPListItem(text: row.title, detailText: row.detail)
+            if row.action == .none {
+                item.handler = { _, completion in completion() }
+            } else {
+                item.accessoryType = .disclosureIndicator
+                item.handler = { [weak self] _, completion in
+                    self?.perform(row.action)
+                    completion()
+                }
+            }
+            return item
+        })
+    }
+
+    /// Carries out a row's action: opens the next list, or plays and returns to the video.
+    private func perform(_ action: CarMenuAction) {
+        guard let account = IPTVModel.shared.account else { return }
+        let client = XtreamClient(account: account)
+        switch action {
+        case .openSection(let section):
+            pushList(title: section.title) { CarMenu.categories(try await client.categories(section), in: section) }
+        case .openCategory(let section, let category):
+            pushList(title: category?.name ?? "All \(section.title)") {
+                CarMenu.streams(try await client.streams(section, categoryID: category?.id), in: section, client: client)
+            }
+        case .openSeries(let series):
+            pushList(title: series.name) {
+                CarMenu.episodes(try await client.seriesInfo(seriesID: series.id), of: series, client: client)
+            }
+        case .openForYou:
+            pushList(title: "For You") {
+                let store = SuggestionsStore.shared
+                await store.load(account: account)
+                switch store.state {
+                case .loaded(let recommended, let watchlist):
+                    return CarMenu.suggestions(recommended: recommended, watchlist: watchlist, client: client)
+                case .failed(let message):
+                    return [CarMenuRow(title: "Couldn't load suggestions", detail: message, action: .none)]
+                case .idle, .loading:
+                    return [CarMenuRow(title: "Loading…", action: .none)]
+                }
+            }
+        case .play(let queue, let index):
+            PlaybackCenter.shared.play(queue, startAt: index)
+            // Go back to the video so the driver (when parked) sees what started.
+            interfaceController?.popToRootTemplate(animated: true, completion: nil)
+        case .none:
+            break
+        }
     }
 }

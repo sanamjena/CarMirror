@@ -31,7 +31,7 @@ final class CarMirrorUITests: XCTestCase {
         // `-resetState` (Debug builds only) deletes the saved IPTV login and any old mirror
         // frame, so each test starts signed out no matter what the previous test did.
         // `-mockXtream` makes the app use the fake Xtream server instead of the real network.
-        app.launchArguments = ["-resetState", "-mockXtream"]
+        app.launchArguments = ["-resetState", "-mockXtream", "-mockTrakt"]
         app.launch()
     }
 
@@ -209,6 +209,9 @@ final class CarMirrorUITests: XCTestCase {
         signIn()
         // Close iOS's "Save Password?" sheet if it appears, so it doesn't cover the app.
         dismissSavePasswordPrompt()
+        // Signing out lives in the Settings tab.
+        XCTAssertTrue(element("section-live").waitForExistence(timeout: 10))
+        app.tabBars.buttons["Settings"].tap()
         let signOut = element("signOutButton")
         XCTAssertTrue(signOut.waitForExistence(timeout: 10))
         tapWhenHittable(signOut)
@@ -217,7 +220,63 @@ final class CarMirrorUITests: XCTestCase {
         let confirm = element("confirmSignOutButton")
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
-        // Back on the signed-out form.
+        // Back on the signed-out form in the IPTV tab.
+        app.tabBars.buttons["IPTV"].tap()
         XCTAssertTrue(app.textFields["serverField"].waitForExistence(timeout: 5))
+    }
+
+    /// Series open to their episodes; playing an episode shows it in the Now Playing bar
+    /// as "<series> · <episode>".
+    func testSeriesEpisodePlays() {
+        signIn()
+        // Close iOS's "Save Password?" sheet if it appears, so it doesn't cover the app.
+        dismissSavePasswordPrompt()
+        let series = element("section-series")
+        XCTAssertTrue(series.waitForExistence(timeout: 10))
+        tapWhenHittable(series)
+        let all = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "All Series")).firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        tapWhenHittable(all)
+        let show = element("stream-301")
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        tapWhenHittable(show)
+
+        // Episodes are sorted: Pilot (1) before Second (2), which is MKV and labelled.
+        let pilot = element("episode-3011")
+        XCTAssertTrue(pilot.waitForExistence(timeout: 10))
+        XCTAssertTrue(staticText(containing: "may not play").exists)
+        tapWhenHittable(pilot)
+
+        let bar = element("nowPlayingBar")
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.staticTexts["Demo Show (2021) · Pilot"].exists)
+    }
+
+    /// Trakt sign-in from Settings: the code appears, the fake Trakt approves it on the
+    /// second poll, and the username shows. Then IPTV → For You lists only the matched
+    /// titles (the fake Trakt also recommends "Not On IPTV", which must not appear).
+    func testTraktSignInAndForYou() {
+        signIn()
+        // Close iOS's "Save Password?" sheet if it appears, so it doesn't cover the app.
+        dismissSavePasswordPrompt()
+        XCTAssertTrue(element("section-live").waitForExistence(timeout: 10))
+
+        app.tabBars.buttons["Settings"].tap()
+        let signInButton = element("traktSignInButton")
+        XCTAssertTrue(signInButton.waitForExistence(timeout: 5))
+        tapWhenHittable(signInButton)
+        // The activation sheet shows the code while the app polls (interval 1 s).
+        XCTAssertTrue(staticText(containing: "ABCD1234").waitForExistence(timeout: 10))
+        // Approved on the second poll; the sheet closes and the username appears.
+        XCTAssertTrue(staticText(containing: "demo_user").waitForExistence(timeout: 15))
+
+        app.tabBars.buttons["IPTV"].tap()
+        let forYou = element("forYouLink")
+        XCTAssertTrue(forYou.waitForExistence(timeout: 5))
+        tapWhenHittable(forYou)
+        XCTAssertTrue(staticText(containing: "Demo Movie").waitForExistence(timeout: 15))
+        XCTAssertTrue(staticText(containing: "Demo Show").exists)
+        XCTAssertTrue(staticText(containing: "Demo MKV Movie").exists, "watchlist title matched by name")
+        XCTAssertFalse(staticText(containing: "Not On IPTV").exists)
     }
 }

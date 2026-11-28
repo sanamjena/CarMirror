@@ -22,6 +22,10 @@ import AVKit
 /// changes to `@Published` values.
 @MainActor
 final class IPTVModel: ObservableObject {
+    /// The one instance shared by the IPTV tab, the Settings tab and the car screen, so
+    /// all three see the same login. (Tests create their own instances.)
+    static let shared = IPTVModel()
+
     /// The signed-in account, or `nil` when signed out. Loaded from the Keychain at
     /// launch so the user stays signed in between app runs.
     @Published private(set) var account: XtreamAccount? = CredentialStore.load()
@@ -66,14 +70,16 @@ final class IPTVModel: ObservableObject {
         PlaybackCenter.shared.stop()
         CredentialStore.delete()
         account = nil
+        // Suggestions were matched against this account's catalog.
+        SuggestionsStore.shared.clear()
     }
 }
 
 /// The root of the IPTV tab. Shows the login form or the home screen, plus a
 /// "now playing" bar and the player sheet whenever something is playing.
 struct IPTVRootView: View {
-    /// The view model, created once and owned by this view (`@StateObject`).
-    @StateObject private var model = IPTVModel()
+    /// The shared view model (also used by Settings and the car screen).
+    @ObservedObject private var model = IPTVModel.shared
     /// The shared player state, observed so the now-playing bar appears and disappears.
     @ObservedObject private var playback = PlaybackCenter.shared
     /// Whether the full-screen player sheet is open.
@@ -84,7 +90,7 @@ struct IPTVRootView: View {
         NavigationStack {
             // Signed in: browse. Signed out: show the login form.
             if let account = model.account {
-                IPTVHomeView(model: model, account: account)
+                IPTVHomeView(account: account)
             } else {
                 XtreamLoginView(model: model)
             }
@@ -232,19 +238,32 @@ struct XtreamLoginView: View {
 
 /// The signed-in home screen: links to Live TV and Movies, plus account info and sign-out.
 struct IPTVHomeView: View {
-    /// The view model, used for sign-out.
-    @ObservedObject var model: IPTVModel
     /// The signed-in account to browse with.
     let account: XtreamAccount
-    /// Whether the "Sign out?" confirmation is showing.
-    @State private var confirmSignOut = false
+    /// Observed so the For You row reflects the Trakt sign-in state.
+    @ObservedObject private var trakt = TraktAccount.shared
 
     /// The view's content.
     var body: some View {
         // One lightweight client for this account, passed down to child screens.
         let client = XtreamClient(account: account)
         List {
-            // One row per section (Live TV, Movies), each opening its category list.
+            // Trakt suggestions that the provider actually has. Signing in to Trakt lives
+            // in Settings, so without it this row just says so.
+            Section {
+                if trakt.isSignedIn {
+                    NavigationLink {
+                        ForYouView(account: account)
+                    } label: {
+                        Label("For You", systemImage: "sparkles")
+                    }
+                    .accessibilityIdentifier("forYouLink")
+                } else {
+                    Label("Sign in to Trakt in Settings to get suggestions", systemImage: "sparkles")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            // One row per section (Live TV, Movies, Series), each opening its category list.
             Section {
                 ForEach(XtreamSection.allCases) { section in
                     NavigationLink {
@@ -255,22 +274,8 @@ struct IPTVHomeView: View {
                     .accessibilityIdentifier("section-\(section.rawValue)")
                 }
             }
-            // Account details. Shows just the host name when possible, for brevity.
-            Section("Account") {
-                LabeledContent("Server", value: account.serverURL.host ?? account.serverURL.absoluteString)
-                LabeledContent("Username", value: account.username)
-                Button("Sign Out", role: .destructive) { confirmSignOut = true }
-                    .accessibilityIdentifier("signOutButton")
-            }
         }
         .navigationTitle("IPTV")
-        // Ask before signing out, because it also deletes the saved login and stops playback.
-        .confirmationDialog("Sign out of IPTV?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Sign Out", role: .destructive) { model.signOut() }
-                .accessibilityIdentifier("confirmSignOutButton")
-        } message: {
-            Text("Playback stops and your saved login is removed from this iPhone.")
-        }
     }
 }
 
@@ -363,7 +368,7 @@ struct StreamsView: View {
             // Loaded but empty: a friendly empty state instead of a blank list.
             case .loaded(let streams) where streams.isEmpty:
                 EmptyStateView(symbol: section.systemImage, title: "Nothing here",
-                               message: section == .live ? "This category has no channels." : "This category has no movies.")
+                               message: "This category has no \(itemNoun).")
             case .loaded(let streams):
                 // Case-insensitive, locale-aware name filter; empty search shows everything.
                 let matches = query.isEmpty ? streams : streams.filter { $0.name.localizedCaseInsensitiveContains(query) }
@@ -373,12 +378,22 @@ struct StreamsView: View {
                         Text("No results for “\(query)”").foregroundStyle(.secondary)
                     }
                     // One tappable row per stream; mark the one currently playing.
+                    // A series opens its seasons and episodes instead of playing.
                     ForEach(matches) { stream in
-                        StreamRow(stream: stream, section: section,
-                                  isCurrent: playback.currentStreamID == stream.id) { play(stream) }
+                        if section == .series {
+                            NavigationLink {
+                                SeriesView(client: client, series: stream)
+                            } label: {
+                                StreamRowLabel(stream: stream, section: section, isCurrent: false)
+                            }
+                            .accessibilityIdentifier("stream-\(stream.id)")
+                        } else {
+                            StreamRow(stream: stream, section: section,
+                                      isCurrent: playback.currentStreamID == stream.id) { play(stream, in: matches) }
+                        }
                     }
                 }
-                .searchable(text: $query, prompt: section == .live ? "Search channels" : "Search movies")
+                .searchable(text: $query, prompt: "Search \(itemNoun)")
                 .refreshable { await load() }
             }
         }
@@ -394,12 +409,111 @@ struct StreamsView: View {
         catch { state = .failed(error.localizedDescription) }
     }
 
-    /// Starts playing a stream on the shared player (phone and car).
-    private func play(_ stream: XtreamStream) {
+    /// Plural noun for this section's items, used in the empty state and search prompt.
+    private var itemNoun: String {
+        switch section {
+        case .live: return "channels"
+        case .vod: return "movies"
+        case .series: return "series"
+        }
+    }
+
+    /// Starts playing a stream on the shared player (phone and car). The visible list
+    /// becomes the queue, so next/previous move through the same channels or movies.
+    private func play(_ stream: XtreamStream, in list: [XtreamStream]) {
         // Small haptic tap to confirm the selection.
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        PlaybackCenter.shared.play(url: client.playbackURL(for: stream, in: section),
-                                   title: stream.name, streamID: stream.id)
+        let items = list.map { client.playable($0, in: section) }
+        PlaybackCenter.shared.play(items, startAt: list.firstIndex(of: stream) ?? 0)
+    }
+}
+
+/// A series' seasons and episodes. Tapping an episode plays it; the queue is every
+/// episode in order, so "next" continues into the following season.
+struct SeriesView: View {
+    /// Client for the signed-in account.
+    let client: XtreamClient
+    /// The series being shown.
+    let series: XtreamStream
+    /// Loading / loaded seasons / error.
+    @State private var state: LoadState<[XtreamSeason]> = .loading
+    /// Observed so the playing episode gets the speaker icon.
+    @ObservedObject private var playback = PlaybackCenter.shared
+
+    /// The view's content.
+    var body: some View {
+        Group {
+            switch state {
+            case .loading:
+                ProgressView("Loading episodes…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failed(let message):
+                ErrorStateView(message: message) { Task { await load() } }
+            case .loaded(let seasons) where seasons.isEmpty:
+                EmptyStateView(symbol: "rectangle.stack", title: "No episodes yet",
+                               message: "Your provider hasn't added episodes for this series.")
+            case .loaded(let seasons):
+                let all = seasons.flatMap(\.episodes)
+                List {
+                    ForEach(seasons) { season in
+                        Section(season.title) {
+                            ForEach(season.episodes) { episode in
+                                EpisodeRow(episode: episode, isCurrent: playback.currentStreamID == episode.id) {
+                                    play(episode, in: all)
+                                }
+                            }
+                        }
+                    }
+                }
+                .refreshable { await load() }
+            }
+        }
+        .navigationTitle(series.name)
+        .task { if case .loading = state { await load() } }
+    }
+
+    /// Fetches the seasons and stores the result or error.
+    private func load() async {
+        do { state = .loaded(try await client.seriesInfo(seriesID: series.id)) }
+        catch { state = .failed(error.localizedDescription) }
+    }
+
+    /// Plays an episode with every episode of the series as the queue.
+    private func play(_ episode: XtreamEpisode, in all: [XtreamEpisode]) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let items = all.map { client.playable($0, seriesName: series.name) }
+        PlaybackCenter.shared.play(items, startAt: all.firstIndex(of: episode) ?? 0)
+    }
+}
+
+/// One episode row: number, title, "may not play" warning and now-playing icon.
+struct EpisodeRow: View {
+    /// The episode shown.
+    let episode: XtreamEpisode
+    /// `true` if this episode is the one loaded in the player.
+    let isCurrent: Bool
+    /// Called when tapped (starts playback).
+    let action: () -> Void
+
+    /// The view's content.
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(episode.number). \(episode.title)").foregroundStyle(.primary)
+                    if !episode.isNativelyPlayable {
+                        Text("\((episode.containerExtension ?? "").uppercased()) · may not play")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                Spacer()
+                if isCurrent {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityLabel("Now playing")
+                }
+            }
+        }
+        .accessibilityIdentifier("episode-\(episode.id)")
     }
 }
 
@@ -418,37 +532,53 @@ struct StreamRow: View {
     /// The view's content.
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                // Download the logo; show the section's symbol while loading or if it fails.
-                AsyncImage(url: stream.iconURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFit()
-                    } else {
-                        Image(systemName: section.systemImage).font(.title3).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: 44, height: 44)
-                // Decorative only; VoiceOver reads the name instead.
-                .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(stream.name).foregroundStyle(.primary).lineLimit(2)
-                    // Warn up front about formats AVPlayer can't play (e.g. MKV).
-                    if !stream.isNativelyPlayable {
-                        Text("\((stream.containerExtension ?? "").uppercased()) · may not play")
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                }
-                Spacer()
-                // Speaker icon marks the stream that's playing now.
-                if isCurrent {
-                    Image(systemName: "speaker.wave.2.fill")
-                        .foregroundStyle(Color.accentColor)
-                        .accessibilityLabel("Now playing")
-                }
-            }
+            StreamRowLabel(stream: stream, section: section, isCurrent: isCurrent)
         }
         .accessibilityIdentifier("stream-\(stream.id)")
+    }
+}
+
+/// The inside of a stream row, shared by playable rows (buttons) and series rows
+/// (navigation links).
+struct StreamRowLabel: View {
+    /// The channel, movie or series shown.
+    let stream: XtreamStream
+    /// Its section, used for the placeholder icon.
+    let section: XtreamSection
+    /// `true` if this stream is the one currently loaded in the player.
+    let isCurrent: Bool
+
+    /// The view's content.
+    var body: some View {
+        HStack(spacing: 12) {
+            // Download the logo; show the section's symbol while loading or if it fails.
+            AsyncImage(url: stream.iconURL) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFit()
+                } else {
+                    Image(systemName: section.systemImage).font(.title3).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 44, height: 44)
+            // Decorative only; VoiceOver reads the name instead.
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stream.name).foregroundStyle(.primary).lineLimit(2)
+                // Warn up front about formats AVPlayer can't play (e.g. MKV).
+                if !stream.isNativelyPlayable {
+                    Text("\((stream.containerExtension ?? "").uppercased()) · may not play")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Spacer()
+            // Speaker icon marks the stream that's playing now.
+            if isCurrent {
+                Image(systemName: "speaker.wave.2.fill")
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityLabel("Now playing")
+            }
+        }
     }
 }
 

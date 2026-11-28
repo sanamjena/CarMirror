@@ -45,6 +45,11 @@ targets:
       base:
         # The app's bundle identifier.
         PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror
+    # Trakt API keys (TRAKT_CLIENT_ID / TRAKT_CLIENT_SECRET) come from this file, which
+    # optionally includes the git-ignored Config/Secrets.xcconfig. See README → Trakt setup.
+    configFiles:
+      Debug: Config/Trakt.xcconfig
+      Release: Config/Trakt.xcconfig
     # Info.plist, generated at this path from the properties below.
     info:
       path: App/Info.plist
@@ -53,6 +58,10 @@ targets:
         CFBundleDisplayName: CarMirror
         # Empty launch screen (system default) instead of a storyboard.
         UILaunchScreen: {}
+        # The app's Trakt API keys, filled in from the build settings above ("" if unset).
+        # Read at runtime by TraktConfig.
+        TraktClientID: $(TRAKT_CLIENT_ID)
+        TraktClientSecret: $(TRAKT_CLIENT_SECRET)
         # Text iOS shows when asking for location; the app needs GPS speed to blank the car screen while moving.
         NSLocationWhenInUseUsageDescription: CarMirror uses your speed to pause the car screen while driving.
         # Same explanation for the "Always" location prompt.

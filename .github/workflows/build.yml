@@ -56,6 +56,22 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      # Write the Trakt API keys from the repository secrets into the git-ignored
+      # Config/Secrets.xcconfig, so Trakt sign-in works in the built app. Skipped when the
+      # secrets aren't set (Trakt then shows "not set up"; the tests use a fake Trakt).
+      # Secrets aren't available to pull requests from forks, so those skip it too.
+      - name: Write Trakt keys
+        env:
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+        run: |
+          if [ -n "$TRAKT_CLIENT_ID" ] && [ -n "$TRAKT_CLIENT_SECRET" ]; then
+            printf 'TRAKT_CLIENT_ID = %s\nTRAKT_CLIENT_SECRET = %s\n' "$TRAKT_CLIENT_ID" "$TRAKT_CLIENT_SECRET" > Config/Secrets.xcconfig
+            echo "Trakt keys written."
+          else
+            echo "Trakt secrets not set; building without Trakt."
+          fi
+
       # Create CarMirror.xcodeproj from project.yml.
       - name: Generate Xcode project
         run: xcodegen generate

@@ -49,12 +49,21 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             CredentialStore.delete()
             // Delete the last mirrored frame and clear the "broadcast active" flag in the App Group.
             FrameChannel.shared.reset()
+            // Forget any saved Trakt sign-in.
+            KeychainStore.delete(service: TraktAccount.keychainService)
         }
         // "-mockXtream": route every Xtream Codes network request through an in-process
         // fake server (MockXtreamURLProtocol, login demo/demo), so UI tests run
         // offline and get the same predictable channels and categories every time.
         if arguments.contains("-mockXtream") {
             XtreamClient.defaultSession = MockXtreamURLProtocol.makeSession()
+        }
+        // "-mockTrakt": use fake Trakt keys and a fake Trakt server (MockTraktURLProtocol)
+        // so sign-in and For You can be tested without a real Trakt account. Must run
+        // before TraktAccount.shared is first used, which happens when the UI is built.
+        if arguments.contains("-mockTrakt") {
+            TraktConfig.override = (clientID: "mock-client-id", clientSecret: "mock-client-secret")
+            TraktClient.defaultSession = MockTraktURLProtocol.makeSession()
         }
         #endif
         // Nothing else to do here; the scene delegates build the UI.

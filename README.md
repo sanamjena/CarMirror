@@ -32,8 +32,10 @@
 | | |
 |---|---|
 | 📱 **Screen mirroring** | Shows your whole iPhone screen on the car display, including any app, YouTube and Safari. |
-| 📺 **IPTV (Xtream Codes)** | Sign in with server URL, username and password, then browse Live TV and Movies by category, with search. |
+| 📺 **IPTV (Xtream Codes)** | Sign in with server URL, username and password, then browse Live TV, Movies and TV Series (seasons and episodes) by category, with search. |
 | 🎬 **Native car playback** | IPTV plays straight on the car screen: sharper than the mirror, and no broadcast needed. |
+| 👆 **Car-screen controls** | A **TV** button on the car screen opens Live TV, Movies, Series and For You. Tap to play; previous, play/pause, next and stop buttons control playback. |
+| ✨ **Trakt suggestions** | Sign in to Trakt in Settings. **For You** shows your Trakt recommendations and watchlist, filtered to titles your IPTV provider actually has. |
 | 🛑 **Parked-only lock** | Blanks the car screen above about 8 km/h, using GPS. If location access is denied, it stays blanked. |
 | 🔐 **Keychain storage** | Your IPTV password stays in the iOS Keychain on the device and never leaves it. |
 
@@ -112,8 +114,42 @@ To download the IPA, open the latest successful
 ### Watch IPTV
 1. Go to the **IPTV** tab and enter your provider's **server URL**, **username** and **password**.
    The URL can be written as `host:8080`, `http://host:8080/` or `.../player_api.php`.
-2. Browse **Live TV** or **Movies**, then tap a channel. It plays on the phone and on the car screen.
-3. Tap **Stop** to go back to mirroring, or **Sign Out** to remove your saved login.
+2. Browse **Live TV**, **Movies** or **Series**, then tap a channel, movie or episode. It plays on the phone and on the car screen.
+   A series opens to its seasons and episodes.
+3. Tap **Stop** to go back to mirroring. To remove your saved login, use **Settings → Sign Out of IPTV**.
+
+### Control playback from the car screen
+- Tap **TV** at the top of the CarPlay screen to open the menu: **For You** (with Trakt), **Live TV**, **Movies**, **Series**.
+- Pick a category, then a channel, movie or episode. It starts playing and the car screen returns to the video.
+- While something plays, the buttons on the car screen are **previous**, **play/pause**, **next** and **stop**.
+  Next and previous move through the list you picked from, and through every episode of a series.
+- While driving, the menus and buttons still work but the video stays paused; you hear the audio, as with radio.
+
+### Get suggestions from Trakt
+1. Open **Settings → Sign in with Trakt**. CarMirror shows a short code.
+2. Tap **Open Trakt** (or go to trakt.tv/activate on any device), sign in and enter the code. CarMirror finishes signing in by itself.
+3. Open **IPTV → For You**, or **TV → For You** on the car screen. Only titles your provider has are listed:
+   matched by TMDB ID when the provider sends one, otherwise by title and year.
+
+## 🔑 Trakt setup (one time, for whoever builds the app)
+
+Trakt only lets registered apps sign users in, so the build needs CarMirror's own Trakt API keys. You never type them in the app.
+
+1. Create an app at [trakt.tv/oauth/applications](https://trakt.tv/oauth/applications/new). Use any name, and set
+   **Redirect uri** to `urn:ietf:wg:oauth:2.0:oob`. It then shows a **Client ID** and a **Client Secret**.
+2. Give them to the build:
+   - **Cloud builds:** in the GitHub repo, go to **Settings → Secrets and variables → Actions** and add the
+     repository secrets `TRAKT_CLIENT_ID` and `TRAKT_CLIENT_SECRET`.
+   - **Building in Xcode:** create `Config/Secrets.xcconfig` (git ignores it) containing:
+     ```
+     TRAKT_CLIENT_ID = your-client-id
+     TRAKT_CLIENT_SECRET = your-client-secret
+     ```
+   Without them the app still works; Settings just says Trakt isn't set up.
+
+> [!NOTE]
+> The keys end up inside the built app, as with any app that signs in to Trakt from the device.
+> That's fine for a personal app; don't share the IPA if you want to keep them private.
 
 ## ⚙️ Configuration
 
@@ -137,12 +173,24 @@ CarMirror/
 │   ├── CarPlaySceneDelegate.swift  # CarPlay navigation scene → CPWindow
 │   ├── MirrorViewController.swift  # car screen: IPTV / mirror / status messages
 │   ├── DrivingMonitor.swift        # GPS speed lock (fail-safe)
-│   ├── PhoneUI.swift               # phone tabs: Mirror + IPTV
-│   └── IPTV/
-│       ├── XtreamClient.swift      # player_api.php: auth, categories, streams
-│       ├── CredentialStore.swift   # Keychain storage
-│       ├── PlaybackCenter.swift    # shared AVPlayer (phone + car)
-│       └── IPTVViews.swift         # login, categories, searchable lists
+│   ├── PhoneUI.swift               # phone tabs: Mirror, IPTV, Settings
+│   ├── SettingsView.swift          # IPTV account + Trakt sign-in
+│   ├── Core/
+│   │   ├── CarMenu.swift           # car-screen TV menu rows and actions (unit-tested)
+│   │   ├── CarScreenState.swift    # what the car screen shows (unit-tested)
+│   │   ├── SpeedGate.swift         # moving vs parked from GPS speed
+│   │   └── KeychainStore.swift     # Keychain storage for the Trakt session
+│   ├── IPTV/
+│   │   ├── XtreamClient.swift      # player_api.php: auth, categories, streams, series
+│   │   ├── CredentialStore.swift   # Keychain storage for the IPTV login
+│   │   ├── PlaybackCenter.swift    # shared AVPlayer + queue (phone + car)
+│   │   ├── IPTVViews.swift         # login, categories, lists, series, Now Playing
+│   │   └── ForYouView.swift        # Trakt suggestions on the phone
+│   └── Trakt/
+│       ├── TraktClient.swift       # Trakt API: device sign-in, recommendations, watchlist
+│       ├── TraktAccount.swift      # signed-in session, token refresh
+│       └── Suggestions.swift       # match Trakt titles to the IPTV catalog
+├── Config/Trakt.xcconfig           # Trakt key build settings (+ optional Secrets.xcconfig)
 ├── BroadcastExtension/
 │   └── SampleHandler.swift         # ReplayKit capture → JPEG frames
 └── Shared/
@@ -152,7 +200,9 @@ CarMirror/
 
 ## ⚠️ Limitations
 
-- **View-only:** you can't control the phone by touching the car screen.
+- **No touch control of the mirrored screen:** iOS doesn't let one app send taps to others, so taps on the car screen
+  can't control YouTube or the home screen. Car-screen touch works for CarMirror's own TV playback (see above).
+- **CarPlay lists are capped** by the car, and can be shorter while driving. Long lists end with a "more on your iPhone" row.
 - **DRM content** (Netflix, Disney+ and others) shows as black in the mirror.
 - **Portrait apps** show black bars on wide car displays. Landscape apps fill the screen better.
 - **Latency:** the mirror runs at about 15 fps with a small delay. Use IPTV playback for smooth video.

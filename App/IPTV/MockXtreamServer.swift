@@ -101,7 +101,17 @@ final class MockXtreamURLProtocol: URLProtocol {
         case "get_vod_streams":
             // Two movies: an mp4 that AVPlayer can play and an mkv that it can't, so the
             // UI's "may not play" warning can be tested.
-            body = #"[{"stream_id":"201","name":"Demo Movie","container_extension":"mp4","stream_icon":null},{"stream_id":202,"name":"Demo MKV Movie","container_extension":"mkv"}]"#
+            // "Demo Movie" also carries a TMDB ID and year so Trakt suggestions can match it.
+            body = #"[{"stream_id":"201","name":"Demo Movie","container_extension":"mp4","stream_icon":null,"tmdb":"550","year":"2023"},{"stream_id":202,"name":"Demo MKV Movie","container_extension":"mkv"}]"#
+        // Series: one category, one series (TMDB 1399) with two episodes in season 1.
+        // Episodes come keyed by season number, the most common provider format, and
+        // deliberately out of order to test sorting.
+        case "get_series_categories":
+            body = #"[{"category_id":"20","category_name":"Drama"}]"#
+        case "get_series":
+            body = #"[{"series_id":301,"name":"Demo Show (2021)","cover":"","tmdb":"1399","releaseDate":"2021-04-17","category_id":"20"}]"#
+        case "get_series_info" where query("series_id") == "301":
+            body = #"{"info":{"name":"Demo Show"},"episodes":{"1":[{"id":"3012","episode_num":2,"title":"Second","container_extension":"mkv","season":1},{"id":"3011","episode_num":1,"title":"Pilot","container_extension":"mp4","season":1}]}}"#
         default:
             // Unknown action: behave like a missing endpoint.
             return (404, Data())

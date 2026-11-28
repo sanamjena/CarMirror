@@ -51,6 +51,7 @@ struct RootTabView: View {
         TabView {
             MirrorTabView().tabItem { Label("Mirror", systemImage: "rectangle.on.rectangle") }
             IPTVRootView().tabItem { Label("IPTV", systemImage: "tv") }
+            SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
         }
     }
 }

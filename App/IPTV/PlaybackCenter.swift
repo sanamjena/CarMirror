@@ -50,6 +50,16 @@ enum PlaybackState: Equatable {
     }
 }
 
+/// One thing that can be played: a live channel, a movie or an episode.
+struct PlayableItem: Equatable, Identifiable {
+    /// The provider's stream or episode ID; used to mark the "now playing" row.
+    let id: String
+    /// Name shown in the Now Playing bar and on the car screen.
+    let title: String
+    /// Ready-to-play stream URL.
+    let url: URL
+}
+
 /// One shared AVPlayer, shown on both the phone and the car screen.
 ///
 /// Threading: `play`, `stop` and the `@Published` values are used from the main thread
@@ -65,17 +75,67 @@ final class PlaybackCenter: ObservableObject {
     @Published private(set) var state: PlaybackState = .idle
     /// ID of the stream now loaded, so lists can mark the "now playing" row.
     @Published private(set) var currentStreamID: String?
+    /// The list the current item was started from (a category's channels, a season's
+    /// episodes…), so "next" and "previous" work on the phone and the car screen.
+    @Published private(set) var queue: [PlayableItem] = []
+    /// Position of the current item in `queue`, or nil when nothing is loaded.
+    @Published private(set) var queueIndex: Int?
+    /// True while the user has paused playback (as opposed to buffering).
+    @Published private(set) var isPaused = false
+
+    /// Whether there is an item after the current one in the queue.
+    var hasNext: Bool { queueIndex.map { $0 + 1 < queue.count } ?? false }
+    /// Whether there is an item before the current one in the queue.
+    var hasPrevious: Bool { (queueIndex ?? 0) > 0 }
+
     /// Live KVO observations for the current item/player. Dropping a token from this
     /// array stops that observation, so clearing it detaches the previous stream.
     private var observations: [NSKeyValueObservation] = []
 
-    /// Starts playing a stream, replacing whatever was playing before.
+    /// Plays `items[index]` and remembers `items` as the queue for next/previous.
+    /// Does nothing if `index` is out of range.
+    func play(_ items: [PlayableItem], startAt index: Int) {
+        guard items.indices.contains(index) else { return }
+        queue = items
+        queueIndex = index
+        start(items[index])
+    }
+
+    /// Plays a single stream with no queue around it.
     /// - Parameters:
     ///   - url: the stream URL (HLS `.m3u8` for live TV, a file URL for movies).
     ///   - title: name shown in the UI and on the car screen.
     ///   - streamID: optional ID used to highlight the playing row in lists.
-    /// - Side effects: activates the audio session and sets `state` to `.loading`.
     func play(url: URL, title: String, streamID: String? = nil) {
+        play([PlayableItem(id: streamID ?? url.absoluteString, title: title, url: url)], startAt: 0)
+    }
+
+    /// Plays the next item in the queue, if there is one.
+    func next() {
+        guard hasNext, let index = queueIndex else { return }
+        queueIndex = index + 1
+        start(queue[index + 1])
+    }
+
+    /// Plays the previous item in the queue, if there is one.
+    func previous() {
+        guard hasPrevious, let index = queueIndex else { return }
+        queueIndex = index - 1
+        start(queue[index - 1])
+    }
+
+    /// Pauses or resumes. Ignored when nothing is loading or playing.
+    func togglePause() {
+        guard state.isActive else { return }
+        if isPaused { player.play() } else { player.pause() }
+        isPaused.toggle()
+    }
+
+    /// Starts playing one item, replacing whatever was playing before.
+    /// Side effects: activates the audio session and sets `state` to `.loading`.
+    private func start(_ playable: PlayableItem) {
+        let url = playable.url
+        let title = playable.title
         // Use the "playback" audio category so sound keeps going with the silent switch
         // on and in the background (e.g. while video is blanked because the car moves).
         // Failures are ignored: playback still works, just with default audio behaviour.
@@ -88,7 +148,8 @@ final class PlaybackCenter: ObservableObject {
         let item = AVPlayerItem(url: url)
         // Show "Loading…" straight away; it becomes `.playing` once frames flow.
         state = .loading(title: title)
-        currentStreamID = streamID
+        currentStreamID = playable.id
+        isPaused = false
 
         // Watch the item's status to catch failures (bad URL, unsupported format, offline).
         // `[weak self]` avoids a retain cycle; the hop to the main queue is needed because
@@ -115,6 +176,9 @@ final class PlaybackCenter: ObservableObject {
         player.replaceCurrentItem(with: nil)
         state = .idle
         currentStreamID = nil
+        queue = []
+        queueIndex = nil
+        isPaused = false
     }
 
     /// Handles an item status change (main thread). Only failures matter here; success
