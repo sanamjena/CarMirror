@@ -48,7 +48,7 @@ final class PlaybackStateTests: XCTestCase {
         XCTAssertFalse(PlaybackState.idle.isActive)
     }
 
-    /// Plays a stream that cannot be reached and checks that `PlaybackCenter` goes
+    /// Plays a stream that cannot load and checks that `PlaybackCenter` goes
     /// loading -> failed (instead of spinning forever), and that `stop()` returns it to idle
     /// and forgets the current stream ID. For a user this means a dead channel shows
     /// "Couldn't play ..." and pressing Stop really clears the player.
@@ -60,8 +60,9 @@ final class PlaybackStateTests: XCTestCase {
         // Subscribe to state changes; keep the subscription alive until the end of the test.
         let subscription = center.$state.sink { if case .failed = $0 { failed.fulfill() } }
 
-        // Act: 127.0.0.1 port 9 (the "discard" port) has nothing listening, so the stream can never load.
-        center.play(url: URL(string: "http://127.0.0.1:9/none.m3u8")!, title: "Nowhere", streamID: "1")
+        // Act: a local file that doesn't exist can never load. (A local file fails at once; a closed
+        // network port made AVFoundation's networking wait and retry on CI instead of failing.)
+        center.play(url: URL(fileURLWithPath: "/nonexistent/none.m3u8"), title: "Nowhere", streamID: "1")
         // Assert: play() switches to loading straight away and remembers which stream was picked.
         XCTAssertEqual(center.state, .loading(title: "Nowhere"))
         XCTAssertEqual(center.currentStreamID, "1")

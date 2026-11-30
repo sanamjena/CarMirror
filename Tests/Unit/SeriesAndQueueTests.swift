@@ -80,7 +80,8 @@ final class SeriesTests: XCTestCase {
 
 final class PlaybackQueueTests: XCTestCase {
     /// Three unplayable items: the queue logic is what's under test, not the streams.
-    private let items = (1...3).map { PlayableItem(id: "\($0)", title: "Item \($0)", url: URL(string: "http://127.0.0.1:9/\($0).m3u8")!) }
+    /// Local files that don't exist: no networking involved.
+    private let items = (1...3).map { PlayableItem(id: "\($0)", title: "Item \($0)", url: URL(fileURLWithPath: "/nonexistent/\($0).m3u8")) }
 
     override func tearDown() {
         PlaybackCenter.shared.stop()
