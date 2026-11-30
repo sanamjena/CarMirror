@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  CarMirror-video.entitlements – Developer: Sanam Jena – 30 November 2026
+  Entitlements for CARPLAY_MODE = video (see Config/Build.xcconfig).
+  iOS only creates the CarPlay video window ("UIWindowSceneSessionRoleCarPlay") for apps with
+  BOTH carplay-video and carplay-audio. With video alone the app never appears in the car, with
+  no error (as found by DashMirror). Apple must grant both to your App ID; an old provisioning
+  profile fails with "Entitlements … not found", so let Xcode fetch a fresh one.
+  application-groups: shared with the broadcast extension (the video socket lives there).
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.carplay-audio</key>
+	<true/>
+	<key>com.apple.developer.carplay-video</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.example.carmirror</string>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,34 @@
+//
+//  Build.xcconfig
+//  CarMirror
+//
+//  Developer: Sanam Jena
+//  Date: 28 November 2026 (CarPlay mode added 30 November 2026)
+//
+//  Purpose:
+//  Build options for the CarMirror app. Override any of them in Config/Secrets.xcconfig,
+//  which git ignores (it holds your Trakt keys too):
+//
+//      CARPLAY_MODE = video
+//      TRAKT_CLIENT_ID = your-client-id
+//      TRAKT_CLIENT_SECRET = your-client-secret
+//      #include? "TouchBridge.xcconfig"
+//
+//  The cloud build writes the Trakt keys from the repository secrets of the same names.
+//
+
+// CarPlay mode (see App/Core/CarPlayMode.swift and README → CarPlay modes):
+//   navigation – CarPlay navigation app (default). Works in any CarPlay car.
+//   video      – CarPlay video window with direct touch. Needs Apple's CarPlay Video AND
+//                Audio entitlements for your App ID, and may not appear in every car.
+CARPLAY_MODE = navigation
+
+// Each mode has its own entitlements file in Config/.
+CODE_SIGN_ENTITLEMENTS = Config/CarMirror-$(CARPLAY_MODE).entitlements
+
+// Trakt API keys, empty by default (Trakt then shows as "not set up").
+TRAKT_CLIENT_ID =
+TRAKT_CLIENT_SECRET =
+
+// Optional include: the build still works when the file doesn't exist.
+#include? "Secrets.xcconfig"

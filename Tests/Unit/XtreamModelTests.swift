@@ -11,8 +11,7 @@
 //  - "lossy" JSON decoding of categories and streams (real servers mix strings, numbers and nulls),
 //  - which movie formats AVPlayer can play,
 //  - building playback URLs for live channels and movies, with special characters encoded,
-//  - friendly error messages,
-//  - the frame scale used by the broadcast extension (`MirrorConfig.frameScale`).
+//  - friendly error messages.
 //  These keep sign-in forgiving of how people type URLs and keep streams playable on many servers.
 //
 
@@ -136,16 +135,5 @@ final class XtreamModelTests: XCTestCase {
         XCTAssertEqual(XtreamError.network(.notConnectedToInternet).errorDescription, "You're offline. Check your internet connection.")
         XCTAssertEqual(XtreamError.network(.cannotFindHost).errorDescription, "Can't reach the server. Check the URL and port.")
         XCTAssertEqual(XtreamError.http(401).errorDescription, "The server rejected your username or password.")
-    }
-
-    // MARK: Frame scaling (shared with the broadcast extension)
-
-    /// The broadcast extension shrinks each frame so its long edge is at most 1280 px:
-    /// an iPhone-sized 1179 x 2556 frame is scaled by 1280/2556; a smaller 640 x 480 frame is
-    /// never enlarged (scale 1); and a 0 x 0 size safely returns 1 instead of dividing by zero.
-    func testFrameScaleFitsLongEdgeWithoutUpscaling() {
-        XCTAssertEqual(MirrorConfig.frameScale(width: 1179, height: 2556), 1280 / 2556, accuracy: 0.0001)
-        XCTAssertEqual(MirrorConfig.frameScale(width: 640, height: 480), 1)
-        XCTAssertEqual(MirrorConfig.frameScale(width: 0, height: 0), 1)
     }
 }

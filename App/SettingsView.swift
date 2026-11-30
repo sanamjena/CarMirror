@@ -19,6 +19,8 @@ struct SettingsView: View {
     @ObservedObject private var iptv = IPTVModel.shared
     /// Shared Trakt login.
     @ObservedObject private var trakt = TraktAccount.shared
+    /// "Touch in the car" connection.
+    @ObservedObject private var touch = TouchForwarder.shared
     /// Which sign-out confirmation is showing.
     @State private var confirmIPTVSignOut = false
     @State private var confirmTraktSignOut = false
@@ -29,6 +31,7 @@ struct SettingsView: View {
             List {
                 iptvSection
                 traktSection
+                touchSection
             }
             .navigationTitle("Settings")
         }
@@ -101,6 +104,51 @@ struct SettingsView: View {
             Button("Sign Out", role: .destructive) { Task { await trakt.signOut() } }
         } message: {
             Text("Suggestions will no longer appear.")
+        }
+    }
+}
+
+extension SettingsView {
+    /// "Touch in the car" (experimental): switch, connection status and what's needed.
+    @ViewBuilder var touchSection: some View {
+        Section {
+            if CarPlayMode.current != .video {
+                Text("Needs a video-mode build (CARPLAY_MODE = video). This build uses navigation mode, where CarPlay doesn't pass taps to the app.")
+                    .foregroundStyle(.secondary)
+            } else if !TouchForwarder.isBuiltIn {
+                Text("Not built into this version. Build TouchBridge first (scripts/build-touchbridge.sh).")
+                    .foregroundStyle(.secondary)
+            } else {
+                Toggle("Forward taps to the iPhone", isOn: $touch.enabled)
+                    .accessibilityIdentifier("touchToggle")
+                LabeledContent("Pairing file", value: touch.hasPairingFile ? "Installed" : "Missing")
+                if touch.enabled {
+                    Label(touchStatusText, systemImage: touchStatusSymbol)
+                        .foregroundStyle(touch.phase == .failed ? Color.red : (touch.phase == .ready ? Color.green : Color.secondary))
+                    Button("Reconnect") { touch.reconnect() }
+                }
+            }
+        } header: {
+            Text("Touch in the car (experimental)")
+        } footer: {
+            Text("Taps on the car screen control the app in front on the iPhone. Only while parked: the driving lock switches touch off with the picture. Needs Developer Mode, LocalDevVPN, a Developer Disk Image mounted from a Mac after every restart, and a pairing file. The pairing file gives full developer access to this iPhone; keep it private. See README → Touch in the car.")
+        }
+    }
+
+    /// Status line under the switch.
+    private var touchStatusText: String {
+        switch touch.phase {
+        case .off: return "Off"
+        case .connecting, .ready, .failed: return touch.status.isEmpty ? "Connecting…" : touch.status
+        }
+    }
+
+    /// Icon for the status line.
+    private var touchStatusSymbol: String {
+        switch touch.phase {
+        case .ready: return "hand.tap.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        case .off, .connecting: return "antenna.radiowaves.left.and.right"
         }
     }
 }

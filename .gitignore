@@ -4,3 +4,5 @@ DerivedData/
 .DS_Store
 xcuserdata/
 Config/Secrets.xcconfig
+TouchBridge/target/
+TouchBridge/build/

@@ -169,12 +169,99 @@ jobs:
           path: build-*.log
           retention-days: 7
 
-  # Second job: publish a GitHub release. Runs only for version tags.
+  # Second job, in parallel with the first: the video-mode build with "Touch in the car".
+  # Builds TouchBridge (Rust) for the iPhone, builds the app with CARPLAY_MODE = video and
+  # TouchBridge linked in, checks the built Info.plist has only the video CarPlay scene, and
+  # uploads that IPA. (Its tests run in the first job; they don't depend on the mode.)
+  video-touch:
+    name: Build video mode with Touch in the car
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      # XcodeGen, as in the first job.
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # The runner image has rustup; this adds the iPhone target and builds the static
+      # library into TouchBridge/build/.
+      - name: Build TouchBridge (Rust)
+        run: scripts/build-touchbridge.sh
+
+      # Local build options, like a developer's git-ignored Config/Secrets.xcconfig:
+      # video mode, TouchBridge linked in, and the Trakt keys when the secrets exist.
+      - name: Configure video mode with touch
+        env:
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+        run: |
+          {
+            echo 'CARPLAY_MODE = video'
+            echo '#include? "TouchBridge.xcconfig"'
+            if [ -n "$TRAKT_CLIENT_ID" ] && [ -n "$TRAKT_CLIENT_SECRET" ]; then
+              echo "TRAKT_CLIENT_ID = $TRAKT_CLIENT_ID"
+              echo "TRAKT_CLIENT_SECRET = $TRAKT_CLIENT_SECRET"
+            fi
+          } > Config/Secrets.xcconfig
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # Unsigned Release build for real iPhones (signing needs your own team and entitlements).
+      - name: Build for iOS device (video mode, Release, unsigned)
+        run: |
+          .github/scripts/xcodebuild-annotate.sh build-video.log build \
+            -project CarMirror.xcodeproj \
+            -scheme CarMirror \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/video \
+            CODE_SIGNING_ALLOWED=NO
+
+      # The built app must be in video mode, with only the video CarPlay scene left, and with
+      # TouchBridge linked in.
+      - name: Check the video-mode app
+        run: |
+          app=build/video/Build/Products/Release-iphoneos/CarMirror.app
+          plist="$app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CarMirrorCarPlayMode' "$plist")" = video
+          /usr/libexec/PlistBuddy -c 'Print :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleCarPlay' "$plist" >/dev/null
+          if /usr/libexec/PlistBuddy -c 'Print :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication' "$plist" >/dev/null 2>&1; then
+            echo "::error::Video-mode build still has the navigation CarPlay scene"; exit 1
+          fi
+          nm "$app/CarMirror" | grep -q touchbridge_touch || { echo "::error::TouchBridge not linked"; exit 1; }
+          echo "Video mode OK, TouchBridge linked."
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/video/Build/Products/Release-iphoneos/CarMirror.app Payload/
+          zip -qry CarMirror-video-touch-unsigned.ipa Payload
+          ls -lh CarMirror-video-touch-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: CarMirror-video-touch-unsigned-ipa
+          path: CarMirror-video-touch-unsigned.ipa
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-video-log
+          path: build-video.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Third job: publish a GitHub release. Runs only for version tags.
   release:
     name: Publish GitHub release
     # Skip this job for normal pushes and pull requests; run it only for tags starting with "v".
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build   # only release if tests and builds passed
+    needs: [build, video-touch]   # only release if tests and both builds passed
     # Publishing a release needs no Mac, so the cheaper and faster Linux runner is used.
     runs-on: ubuntu-latest
     # The built-in GITHUB_TOKEN may create releases and upload files to them in this repo.
@@ -184,10 +271,13 @@ jobs:
       # Check out the repository so the release notes in docs/releases/ are available.
       - uses: actions/checkout@v7
 
-      # Download the .ipa the "build" job uploaded, so the release ships exactly what was tested.
+      # Download both IPAs the build jobs uploaded, so the release ships exactly what was built.
       - uses: actions/download-artifact@v8
         with:
           name: CarMirror-unsigned-ipa
+      - uses: actions/download-artifact@v8
+        with:
+          name: CarMirror-video-touch-unsigned-ipa
 
       # Create the release with the GitHub CLI: rename the .ipa to include the version, use
       # docs/releases/<tag>.md as release notes if it exists (else GitHub's auto-generated
@@ -200,8 +290,10 @@ jobs:
         run: |
           ipa="CarMirror-${TAG}-unsigned.ipa"
           mv CarMirror-unsigned.ipa "$ipa"
+          video_ipa="CarMirror-${TAG}-video-touch-unsigned.ipa"
+          mv CarMirror-video-touch-unsigned.ipa "$video_ipa"
           notes="docs/releases/${TAG}.md"
           args=(--title "CarMirror ${TAG}" --verify-tag)
           if [ -f "$notes" ]; then args+=(--notes-file "$notes"); else args+=(--generate-notes); fi
           case "$TAG" in v0.*|*-*) args+=(--prerelease);; esac
-          gh release create "$TAG" "$ipa" "${args[@]}"
+          gh release create "$TAG" "$ipa" "$video_ipa" "${args[@]}"

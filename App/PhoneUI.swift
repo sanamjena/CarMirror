@@ -83,12 +83,10 @@ final class MirrorStatusModel: ObservableObject {
 
     /// Recomputes `isSharing` from the shared flag and the age of the latest frame.
     private func refresh() {
-        let channel = FrameChannel.shared
-        // Frames count as fresh if the newest is under 5 s old. No frame at all counts
-        // as fresh too: setBroadcastActive(true) deletes old frames, so right after
-        // starting there is briefly no file yet.
-        let framesFresh = channel.latestFrameAge.map { $0 < 5 } ?? true  // no frame yet = just started
-        let sharing = channel.isBroadcastActive && framesFresh
+        // Frames count as fresh if the last one reached the app under 5 s ago. A crashed
+        // extension leaves the flag on but sends nothing, so sharing then shows as off.
+        let framesFresh = MirrorHub.shared.secondsSinceLastFrame < 5
+        let sharing = FrameChannel.shared.isBroadcastActive && framesFresh
         // Only assign when it changed, so SwiftUI isn't asked to redraw every 2 s for nothing.
         if sharing != isSharing { isSharing = sharing }
     }

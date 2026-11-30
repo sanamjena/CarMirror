@@ -66,6 +66,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             TraktClient.defaultSession = MockTraktURLProtocol.makeSession()
         }
         #endif
+        // Listen for the broadcast extension's video from the start, so the Mirror tab
+        // knows when frames arrive even before a car is connected.
+        MirrorHub.shared.start()
+        // Pick up a pairing file copied in for "Touch in the car", and reconnect if it's on.
+        TouchForwarder.shared.resume()
         // Nothing else to do here; the scene delegates build the UI.
         return true
     }

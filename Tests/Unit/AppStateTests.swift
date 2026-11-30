@@ -9,13 +9,13 @@
 //  Unit tests for the app's shared state objects:
 //  - PlaybackState / PlaybackCenter: the single shared AVPlayer that plays IPTV streams on
 //    both the phone and the car screen, and the states (idle, loading, playing, failed) it reports.
-//  - FrameChannel: the App Group "mailbox" that carries mirrored screen frames from the
-//    ReplayKit broadcast extension to the main app.
+//  - FrameChannel: the App Group flag that tells the app whether the ReplayKit broadcast
+//    extension is running.
 //  - CredentialStore: the Keychain wrapper that keeps the Xtream login (and password) on the device.
 //  - IPTVModel: the sign-in / sign-out logic behind the IPTV tab, run against the built-in
 //    fake Xtream server (MockXtreamURLProtocol, login demo/demo) so no real network is used.
 //  These guard the behaviour users see directly: the right title and status on the car screen,
-//  frames from an old broadcast never reappearing, the password surviving a restart, and clear
+//  sharing never showing as on from an old broadcast, the password surviving a restart, and clear
 //  error messages when sign-in fails.
 //
 
@@ -78,34 +78,18 @@ final class PlaybackStateTests: XCTestCase {
     }
 }
 
-/// Tests for the two on-device storage helpers: `FrameChannel` (frames shared through the App
-/// Group between the broadcast extension and the app) and `CredentialStore` (Keychain).
+/// Tests for the two on-device storage helpers: `FrameChannel` (the "broadcast running" flag
+/// shared through the App Group between the broadcast extension and the app) and
+/// `CredentialStore` (Keychain).
 final class StorageTests: XCTestCase {
-    /// Checks the frame hand-off used by screen mirroring: a published frame can be read back
-    /// and is reported as fresh, starting a new broadcast deletes the previous session's frame,
-    /// and `reset()` clears both the frame and the "broadcast active" flag. This stops the car
-    /// screen from showing an old, frozen picture of the phone from an earlier session.
-    func testFrameChannelPublishAndReset() {
-        // Arrange: the shared channel and a tiny fake frame (FF D8 FF is the start of a JPEG file).
+    /// The broadcast flag the extension sets is read back, and `reset()` clears it, so the
+    /// Mirror tab never shows sharing as on from an earlier session.
+    func testBroadcastFlagAndReset() {
         let channel = FrameChannel.shared
-        let data = Data([0xFF, 0xD8, 0xFF])
-        // Act: publish it the way the broadcast extension does.
-        channel.publish(frame: data)
-        // Assert: the same bytes come back, and the frame is only a few seconds old.
-        XCTAssertEqual(channel.latestFrame(), data)
-        XCTAssertLessThan(channel.latestFrameAge ?? .infinity, 5)
-
-        // Act: mark a broadcast as started.
         channel.setBroadcastActive(true)
-        // Assert: the flag is set and the earlier frame has been deleted.
         XCTAssertTrue(channel.isBroadcastActive)
-        XCTAssertNil(channel.latestFrame(), "starting a broadcast drops old frames")
-
-        // Act: reset everything (the app also does this on launch with `-resetState`).
         channel.reset()
-        // Assert: no broadcast and no frame left (age is nil when there is no frame file).
         XCTAssertFalse(channel.isBroadcastActive)
-        XCTAssertNil(channel.latestFrameAge)
     }
 
     /// Saves an Xtream account to the Keychain, loads it back unchanged, then deletes it.

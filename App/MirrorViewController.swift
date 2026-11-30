@@ -108,10 +108,14 @@ final class CarMessageView: UIView {
 /// exactly one of them at a time. Re-evaluates what to show whenever a frame
 /// arrives, the broadcast starts/stops, driving or location state changes,
 /// playback changes, or once a second (to notice frames that stopped coming).
-/// All UI work happens on the main thread; JPEG decoding runs on `decodeQueue`.
+/// All UI work happens on the main thread; H.264 decoding happens in hardware inside
+/// the video view's display layer.
 final class MirrorViewController: UIViewController {
-    /// Shows the latest mirrored iPhone frame.
-    private let imageView = UIImageView()
+    /// Shows the mirrored iPhone screen (H.264, decoded in hardware).
+    private let videoView = MirrorVideoView()
+    /// Passes taps on the mirror to the iPhone ("Touch in the car", video mode only).
+    /// Present only while the mirror is shown, so the driving lock also switches touch off.
+    private let touchView = TouchForwardView()
     /// Shows IPTV video from the shared AVPlayer.
     private let playerView = PlayerView()
     /// Shows status messages (paused, loading, waiting, errors).
@@ -119,21 +123,12 @@ final class MirrorViewController: UIViewController {
     /// Small "▶︎ Channel name" pill flashed in the corner when IPTV starts.
     private let titleBadge = UILabel()
 
-    /// Listens for the extension's "new frame" Darwin notification.
-    private var frameObserver: DarwinObserver?
     /// Listens for the extension's "broadcast started/stopped" Darwin notification.
     private var stateObserver: DarwinObserver?
     /// Keeps the Combine subscriptions alive; they are cancelled when this is freed.
     private var cancellables = Set<AnyCancellable>()
-    /// Background serial queue for reading and decoding JPEGs, so the main thread stays smooth.
-    private let decodeQueue = DispatchQueue(label: "carmirror.decode", qos: .userInteractive)
-    /// True while a frame is being decoded. New notifications are ignored meanwhile,
-    /// so slow decoding never builds up a backlog; the next notification fetches the
-    /// newest file anyway. Only touched on the main thread.
-    private var decoding = false
-    /// When the last frame was put on screen. Starts in the distant past so the screen
-    /// counts as "waiting for frames" until the first one arrives.
-    private var lastFrameDate = Date.distantPast
+    /// True while the video view is attached to the decoder (only while the mirror shows).
+    private var videoAttached = false
     /// Repeating 1 s timer that re-renders, so a stalled broadcast is detected even
     /// when no notification arrives.
     private var staleTimer: Timer?
@@ -149,7 +144,6 @@ final class MirrorViewController: UIViewController {
         view.backgroundColor = .black
 
         // Fit the whole frame inside the view without cropping (letterbox if needed).
-        imageView.contentMode = .scaleAspectFit
         // Same for video: keep the aspect ratio, never crop.
         playerView.playerLayer.videoGravity = .resizeAspect
         // Attach the app-wide AVPlayer, so the channel picked on the phone plays here too.
@@ -170,7 +164,7 @@ final class MirrorViewController: UIViewController {
         // the safe area is the part that's actually visible (docs/UX_AUDIT.md, C1).
         let safe = view.safeAreaLayoutGuide
         // The image and player views both fill the safe area exactly.
-        for fill in [imageView, playerView] as [UIView] {
+        for fill in [videoView, playerView, touchView] as [UIView] {
             fill.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(fill)
             NSLayoutConstraint.activate([
@@ -198,7 +192,24 @@ final class MirrorViewController: UIViewController {
 
         // Cross-process signals from the broadcast extension (handlers run on main).
         // `[weak self]` so the observers don't keep this controller alive.
-        frameObserver = DarwinObserver(name: MirrorConfig.frameNotification) { [weak self] in self?.frameArrived() }
+        // Touch: car-screen points are mapped onto the iPhone screen through the video view,
+        // which knows how the picture is rotated and where it sits.
+        touchView.mapToPhone = { [weak self] point in
+            guard let self else { return nil }
+            return self.videoView.phonePoint(forViewPoint: self.touchView.convert(point, to: self.videoView))
+        }
+        touchView.onTouch = { contact, point in TouchForwarder.shared.send(contact: contact, at: point) }
+        // Picture size and rotation come from the decoder.
+        let hub = MirrorHub.shared
+        hub.$videoSize.receive(on: DispatchQueue.main)
+            .sink { [weak self] size in self?.videoView.videoSize = size }
+            .store(in: &cancellables)
+        hub.$orientation.receive(on: DispatchQueue.main)
+            .sink { [weak self] orientation in self?.videoView.orientation = orientation }
+            .store(in: &cancellables)
+        TouchForwarder.shared.objectWillChange.receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateTouch() }
+            .store(in: &cancellables)
         stateObserver = DarwinObserver(name: MirrorConfig.stateNotification) { [weak self] in self?.render() }
 
         // Re-render whenever moving/parked, location permission or IPTV state changes.
@@ -229,7 +240,11 @@ final class MirrorViewController: UIViewController {
 
     /// Stops the repeating timer when the controller is freed (on CarPlay disconnect).
     /// A scheduled Timer is kept alive by the run loop, so it must be invalidated explicitly.
-    deinit { staleTimer?.invalidate() }
+    deinit {
+        staleTimer?.invalidate()
+        // Stop feeding a layer that's about to go away.
+        MirrorHub.shared.detach(videoView.displayLayer)
+    }
 
     /// Gathers the current state of the app into the value CarScreenState decides from.
     ///
@@ -243,39 +258,12 @@ final class MirrorViewController: UIViewController {
                         secondsSinceLastFrame: secondsSinceLastFrame)
     }
 
-    /// True if a fresh frame would be shown right now.
-    ///
-    /// Asks CarScreenState "if a frame arrived this instant (age 0), would the mirror
-    /// be shown?". If not (driving, IPTV playing, no permission…) there's no point
-    /// decoding frames at all, which saves CPU and battery.
-    private var wantsFrames: Bool { CarScreenState.resolve(inputs(secondsSinceLastFrame: 0)) == .mirror }
-
-    /// Handles the "new frame" notification: decodes frame.jpg off the main thread and shows it.
-    ///
-    /// Main thread in, main thread out; only the decode runs on `decodeQueue`.
-    private func frameArrived() {
-        // Drop this notification if a decode is already running or frames aren't wanted.
-        guard !decoding, wantsFrames else { return }
-        decoding = true
-        decodeQueue.async { [weak self] in
-            // Read the file, turn it into a UIImage, and fully decode it now
-            // (`preparingForDisplay`) so the main thread doesn't stall decoding it
-            // when it's first drawn. Any failure along the chain gives nil.
-            let image = FrameChannel.shared.latestFrame().flatMap(UIImage.init(data:))?.preparingForDisplay()
-            // Back to the main thread for UIKit and our state.
-            DispatchQueue.main.async {
-                // The controller may have been freed while decoding (CarPlay disconnected).
-                guard let self else { return }
-                self.decoding = false
-                // Check again: the car might have started moving, or IPTV started,
-                // while we were decoding; then the frame must not be shown.
-                guard let image, self.wantsFrames else { return }
-                self.imageView.image = image
-                // Mark the frame as fresh so the "waiting" message doesn't appear.
-                self.lastFrameDate = Date()
-                self.render()
-            }
-        }
+    /// Tells the extension the car display's size in pixels, so it encodes at exactly that size.
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let scale = view.window?.screen.scale ?? traitCollection.displayScale
+        MirrorHub.shared.setCarPixelSize(CGSize(width: videoView.bounds.width * scale,
+                                                height: videoView.bounds.height * scale))
     }
 
     /// Decides what the car screen should show now and switches views if it changed.
@@ -283,7 +271,7 @@ final class MirrorViewController: UIViewController {
     /// Called from many places (notifications, Combine, the 1 s timer); main thread only.
     private func render() {
         // Let the pure, unit-tested state logic decide, using the real frame age.
-        let new = CarScreenState.resolve(inputs(secondsSinceLastFrame: Date().timeIntervalSince(lastFrameDate)))
+        let new = CarScreenState.resolve(inputs(secondsSinceLastFrame: MirrorHub.shared.secondsSinceLastFrame))
         // Same as what's already on screen: do nothing. This keeps the 1 s timer cheap
         // and stops the IPTV title badge from re-flashing every second.
         guard new != content else { return }
@@ -291,17 +279,12 @@ final class MirrorViewController: UIViewController {
 
         switch new {
         case .mirror:
-            // The image view already holds the latest frame (set in frameArrived).
-            show(imageView)
+            show(videoView)
         case .iptv(let title):
-            // Free the last mirror frame's memory; it would be stale when we come back anyway.
-            imageView.image = nil
             show(playerView)
             // Briefly show which channel is playing (docs/UX_AUDIT.md, C6).
             flashTitle(title)
         case .message(let symbol, let title, let detail):
-            // Clear the frame so no old picture remains, e.g. once the car moves.
-            imageView.image = nil
             messageView.configure(symbol: symbol, title: title, detail: detail)
             show(messageView)
         }
@@ -309,12 +292,29 @@ final class MirrorViewController: UIViewController {
 
     /// Shows one of the three content views and hides the other two.
     ///
-    /// - Parameter visible: The view to show (`imageView`, `playerView` or `messageView`).
+    /// - Parameter visible: The view to show (`videoView`, `playerView` or `messageView`).
     private func show(_ visible: UIView) {
         // `!==` compares object identity: hide every view that isn't the chosen one.
-        for v in [imageView, playerView, messageView] as [UIView] { v.isHidden = v !== visible }
+        for v in [videoView, playerView, messageView] as [UIView] { v.isHidden = v !== visible }
         // The channel badge belongs to IPTV only; hide it instantly for other states.
         if visible !== playerView { titleBadge.alpha = 0 }
+        // Decode only while the mirror is on screen. Detaching also clears the last picture,
+        // so nothing stale remains, e.g. once the car moves.
+        let wantsVideo = visible === videoView
+        if wantsVideo != videoAttached {
+            videoAttached = wantsVideo
+            if wantsVideo { MirrorHub.shared.attach(videoView.displayLayer) } else { MirrorHub.shared.detach(videoView.displayLayer) }
+        }
+        updateTouch()
+    }
+
+    /// Lets taps through to the iPhone only while the mirror shows and touch is ready.
+    /// Lifting first guarantees the iPhone never keeps a finger "down" when touch goes away.
+    private func updateTouch() {
+        let active = content == .mirror && TouchForwarder.shared.isActive
+        if !active { touchView.liftAll() }
+        touchView.isHidden = !active
+        touchView.isUserInteractionEnabled = active
     }
 
     /// Shows the channel name for 4 seconds when playback starts.

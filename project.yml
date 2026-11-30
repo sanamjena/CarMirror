@@ -45,11 +45,14 @@ targets:
       base:
         # The app's bundle identifier.
         PRODUCT_BUNDLE_IDENTIFIER: com.example.carmirror
-    # Trakt API keys (TRAKT_CLIENT_ID / TRAKT_CLIENT_SECRET) come from this file, which
-    # optionally includes the git-ignored Config/Secrets.xcconfig. See README → Trakt setup.
+        # The post-build script below edits the built Info.plist, which Xcode's script
+        # sandbox would block.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # Build options: CarPlay mode (and with it the entitlements file), Trakt API keys.
+    # Optionally includes the git-ignored Config/Secrets.xcconfig. See README.
     configFiles:
-      Debug: Config/Trakt.xcconfig
-      Release: Config/Trakt.xcconfig
+      Debug: Config/Build.xcconfig
+      Release: Config/Build.xcconfig
     # Info.plist, generated at this path from the properties below.
     info:
       path: App/Info.plist
@@ -62,6 +65,13 @@ targets:
         # Read at runtime by TraktConfig.
         TraktClientID: $(TRAKT_CLIENT_ID)
         TraktClientSecret: $(TRAKT_CLIENT_SECRET)
+        # The CarPlay mode this build uses ("navigation" or "video"), read by CarPlayMode.
+        CarMirrorCarPlayMode: $(CARPLAY_MODE)
+        # "Touch in the car" (video mode) talks to this iPhone's own developer services
+        # through LocalDevVPN, which iOS treats as local network access.
+        NSLocalNetworkUsageDescription: Only for the experimental "Touch in the car" - CarMirror talks to this iPhone's own developer services through LocalDevVPN to pass taps from the car screen on to the iPhone.
+        # Bonjour lookup of the Remote Pairing port if it isn't the usual one.
+        NSBonjourServices: [_remotepairing._tcp]
         # Text iOS shows when asking for location; the app needs GPS speed to blank the car screen while moving.
         NSLocationWhenInUseUsageDescription: CarMirror uses your speed to pause the car screen while driving.
         # Same explanation for the "Always" location prompt.
@@ -83,30 +93,44 @@ targets:
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Phone
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).PhoneSceneDelegate
-            # Role for the CarPlay display: a CPTemplateApplicationScene handled by
-            # CarPlaySceneDelegate, which draws the mirror or IPTV video on the car screen.
+            # Navigation mode: a CPTemplateApplicationScene handled by CarPlaySceneDelegate
+            # (TV menu, playback buttons, mirror or IPTV video on the car screen).
             CPTemplateApplicationSceneSessionRoleApplication:
               - UISceneClassName: CPTemplateApplicationScene
                 UISceneConfigurationName: CarPlay
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
-    # The app's entitlements file, generated at this path.
-    entitlements:
-      path: App/CarMirror.entitlements
-      properties:
-        # CarPlay navigation ("maps") entitlement. Navigation is the only CarPlay app type
-        # allowed to draw its own content on the car screen. Apple must grant it to your team.
-        com.apple.developer.carplay-maps: true
-        # App Group shared with the broadcast extension; mirrored frames are passed through it.
-        com.apple.security.application-groups: [group.com.example.carmirror]
+            # Video mode: a plain UIKit window under CarPlay's undocumented window role,
+            # handled by CarPlayWindowSceneDelegate (mirror or IPTV, with direct touch).
+            UIWindowSceneSessionRoleCarPlay:
+              - UISceneClassName: UIWindowScene
+                UISceneConfigurationName: CarPlayWindow
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlayWindowSceneDelegate
+    # The entitlements file depends on the CarPlay mode: CODE_SIGN_ENTITLEMENTS is set in
+    # Config/Build.xcconfig to Config/CarMirror-<mode>.entitlements.
+    # Keep only the current mode's CarPlay scene in the built Info.plist. In video mode the app
+    # also holds the CarPlay *audio* entitlement, and iOS would otherwise create a template scene
+    # for it as well; in navigation mode the video window role is simply never used.
+    postBuildScripts:
+      - name: Keep only this CarPlay mode's scene
+        basedOnDependencyAnalysis: false
+        script: |
+          plist="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
+          if [ "${CARPLAY_MODE}" = "video" ]; then
+            remove=CPTemplateApplicationSceneSessionRoleApplication
+          else
+            remove=UIWindowSceneSessionRoleCarPlay
+          fi
+          /usr/libexec/PlistBuddy -c "Delete :UIApplicationSceneManifest:UISceneConfigurations:${remove}" "$plist"
+          echo "CarPlay mode ${CARPLAY_MODE}: removed ${remove} from Info.plist"
     # Build the broadcast extension along with the app and embed it.
     dependencies:
       - target: CarMirrorBroadcast
-  # ReplayKit broadcast upload extension: captures the iPhone screen and writes JPEG frames
-  # into the shared App Group for the app to show on the car screen.
+  # ReplayKit broadcast upload extension: captures the iPhone screen, encodes it as H.264 and
+  # sends it over a Unix socket in the shared App Group for the app to show on the car screen.
   CarMirrorBroadcast:
     type: app-extension
     platform: iOS
-    # Extension code plus the Shared/ code (FrameChannel, MirrorConfig).
+    # Extension code plus the Shared/ code (encoder, sender, protocol, FrameChannel, MirrorConfig).
     sources: [BroadcastExtension, Shared]
     settings:
       base:

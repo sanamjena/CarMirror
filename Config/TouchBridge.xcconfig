@@ -1,0 +1,20 @@
+//
+//  TouchBridge.xcconfig
+//  CarMirror
+//
+//  Developer: Sanam Jena
+//  Date: 30 November 2026
+//
+//  Purpose:
+//  Builds "Touch in the car" into device builds. Include it only after
+//  scripts/build-touchbridge.sh has built TouchBridge/build/libtouchbridge.a, by adding
+//  this line to Config/Secrets.xcconfig:
+//      #include? "TouchBridge.xcconfig"
+//  Simulator builds, and builds without this file, get an empty stub
+//  (TouchForwarder.isBuiltIn == false).
+//  Adapted from DashMirror (MIT), see THIRD_PARTY_NOTICES.md.
+//
+
+SWIFT_INCLUDE_PATHS[sdk=iphoneos*] = $(inherited) $(SRCROOT)/TouchBridge/include
+LIBRARY_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) $(SRCROOT)/TouchBridge/build
+SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*] = $(inherited) TOUCHBRIDGE

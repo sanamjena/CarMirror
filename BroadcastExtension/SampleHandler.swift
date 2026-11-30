@@ -3,97 +3,76 @@
 //  CarMirror
 //
 //  Developer: Sanam Jena
-//  Date: 28 November 2026
+//  Date: 28 November 2026 (rewritten 30 November 2026 for the H.264 mirror)
 //
 //  Purpose:
-//  The ReplayKit broadcast upload extension: a separate small process that iOS
-//  starts when the user taps "Start Broadcast". It receives every screen frame,
-//  keeps about 15 per second, rotates and shrinks them, encodes them as JPEG and
-//  hands them to the main app through FrameChannel (App Group file + Darwin
-//  notification). The app then draws them on the CarPlay screen.
+//  The ReplayKit broadcast upload extension: iOS runs it in its own process while the user
+//  shares the screen, and hands it every screen frame. Each frame is scaled to the car
+//  display's size, H.264-encoded in hardware and sent to the app over a Unix socket
+//  (MirrorStreamer). The extension is limited to about 50 MB of memory, which is why it
+//  encodes instead of copying raw frames.
 //
+//  Adapted from DashMirror (https://github.com/developer2013/dashmirror),
+//  Copyright (c) 2026 DashMirror contributors, MIT License. See THIRD_PARTY_NOTICES.md.
+//
+
+import CoreMedia
 import ReplayKit
-import CoreImage
-import ImageIO
 
-/// Captures the whole screen and publishes throttled, downscaled JPEG frames.
-/// Broadcast extensions have a ~50 MB memory limit, so frames are kept small.
-///
-/// iOS creates this class (named as the extension's principal class) and calls its
-/// overrides on a ReplayKit-owned background thread. If the extension exceeds its
-/// memory limit iOS kills it and the broadcast stops, which is why work per frame
-/// is kept minimal and objects are reused.
+/// Receives screen frames from ReplayKit and streams them to the app.
 final class SampleHandler: RPBroadcastSampleHandler {
-    /// Core Image context used for JPEG encoding. Creating a CIContext is expensive,
-    /// so one is made once and reused for every frame.
-    private let ciContext = CIContext()
-    /// sRGB color space for the JPEG output. Force-unwrapped because sRGB is
-    /// always available on iOS.
-    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    /// Minimum seconds between published frames (1/15 s at the default 15 fps).
-    private let minInterval = 1.0 / Double(MirrorConfig.maxFPS)
-    /// Time the last frame was published, from `CACurrentMediaTime()` (seconds since boot).
-    private var lastFrameTime: CFTimeInterval = 0
+    /// Encoder + socket; nil before start or if the App Group is missing.
+    private var streamer: MirrorStreamer?
+    /// Converts ReplayKit's host-time timestamps to nanoseconds.
+    private var timebase = mach_timebase_info_data_t()
 
-    /// Called when the user starts the broadcast.
-    ///
-    /// - Parameter setupInfo: Optional data from a setup UI extension (CarMirror has none).
-    ///
-    /// Sets the shared "broadcast active" flag (which also deletes any old frame) and
-    /// notifies the app so the phone and car screens update immediately.
+    /// The user started sharing: connect to the app and tell it sharing is on.
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        mach_timebase_info(&timebase)
+        guard let streamer = MirrorStreamer() else {
+            finishBroadcastWithError(NSError(domain: "CarMirror", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "CarMirror's shared container is missing. Check the App Group in the entitlements.",
+            ]))
+            return
+        }
+        self.streamer = streamer
+        streamer.start()
         FrameChannel.shared.setBroadcastActive(true)
     }
 
-    /// Called when the broadcast is stopped (by the user or the system).
-    /// Clears the shared flag and notifies the app, which shows "Nothing to show yet".
+    /// After a pause (e.g. a phone call) a keyframe lets the car screen recover at once.
+    override func broadcastResumed() {
+        streamer?.encoder.requestKeyframe()
+    }
+
+    /// The user stopped sharing.
     override func broadcastFinished() {
+        streamer?.stop()
+        streamer = nil
         FrameChannel.shared.setBroadcastActive(false)
     }
 
-    /// Called by ReplayKit for every captured buffer: screen video, app audio and mic audio.
-    ///
-    /// - Parameters:
-    ///   - sampleBuffer: The captured media.
-    ///   - type: Which kind of buffer it is.
-    ///
-    /// Side effect: at most `maxFPS` times a second, writes a JPEG via FrameChannel.
-    override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with type: RPSampleBufferType) {
-        // Only the picture is mirrored; audio buffers are ignored.
-        guard type == .video else { return }
-        // Throttle: ReplayKit may deliver up to 60 fps. Dropping frames that arrive
-        // sooner than `minInterval` after the last one keeps CPU, battery, heat and
-        // memory low, well inside the extension's ~50 MB limit.
-        let now = CACurrentMediaTime()
-        guard now - lastFrameTime >= minInterval,
-              // The raw pixels of the frame; skip the buffer if it has none.
+    /// One screen frame (audio samples are ignored; iOS already plays app audio through CarPlay).
+    override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        guard sampleBufferType == .video, let streamer,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        lastFrameTime = now
-
-        // ReplayKit always captures in the device's native (portrait) layout and attaches
-        // the real orientation separately. Read it so landscape apps (e.g. full-screen
-        // YouTube) appear the right way up on the wide car screen. Defaults to `.up`.
-        var orientation = CGImagePropertyOrientation.up
-        if let raw = CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString,
-                                     attachmentModeOut: nil) as? NSNumber,
-           let o = CGImagePropertyOrientation(rawValue: raw.uint32Value) {
-            orientation = o
+        // ReplayKit always delivers portrait pixels plus an EXIF orientation; the app rotates.
+        let orientation = (CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString,
+                                           attachmentModeOut: nil) as? NSNumber)?.uint8Value ?? 1
+        let time = captureTime(of: sampleBuffer)
+        // Release ReplayKit's temporary objects per frame to stay under the memory limit.
+        autoreleasepool {
+            streamer.push(pixelBuffer, orientation: orientation, captureTime: time)
         }
+    }
 
-        // Wrap the pixels in a CIImage (no copy yet) and rotate it upright.
-        var image = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
-        // Shrink so the long edge is at most `maxLongEdge` (1280 px). A full-resolution
-        // iPhone frame is several times larger and would cost far more memory and time.
-        let scale = MirrorConfig.frameScale(width: image.extent.width, height: image.extent.height)
-        if scale < 1 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
-
-        // Core Image takes the JPEG quality as an option keyed by ImageIO's constant.
-        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        let options: [CIImageRepresentationOption: Any] = [quality: MirrorConfig.jpegQuality]
-        // Render and encode in one step. Returns nil on failure; that frame is just skipped.
-        if let jpeg = ciContext.jpegRepresentation(of: image, colorSpace: colorSpace, options: options) {
-            // Write frame.jpg to the App Group and post the "new frame" Darwin notification.
-            FrameChannel.shared.publish(frame: jpeg)
-        }
+    /// The frame's capture time on the shared clock, falling back to "now" if it looks wrong.
+    private func captureTime(of sampleBuffer: CMSampleBuffer) -> UInt64 {
+        let now = Mirror.now()
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard pts.isValid, timebase.denom != 0 else { return now }
+        let ticks = CMClockConvertHostTimeToSystemUnits(pts)
+        let nanos = ticks * UInt64(timebase.numer) / UInt64(timebase.denom)
+        return nanos <= now && now - nanos < 2_000_000_000 ? nanos : now
     }
 }

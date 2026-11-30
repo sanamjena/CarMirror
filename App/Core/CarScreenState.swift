@@ -20,7 +20,7 @@ import Foundation
 /// The CarPlay view controller switches on this value to decide which layer to
 /// display. `Equatable` lets callers skip redrawing when the result hasn't changed.
 enum CarScreenContent: Equatable {
-    /// Show the latest JPEG frame from the ReplayKit broadcast (the iPhone screen).
+    /// Show the mirrored iPhone screen (H.264 from the ReplayKit broadcast).
     case mirror
     /// Show the shared AVPlayer's video layer; `title` is the channel or movie name.
     case iptv(title: String)
